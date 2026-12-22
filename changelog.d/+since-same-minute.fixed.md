@@ -7,7 +7,8 @@ each source file under `hashes`, and `--since` compares those: a file is
 modified if and only if its content changed. On a snapshot written by
 4.7 or earlier, which has no hashes, `--since` falls back to dates: a
 file counts as modified if it was saved at or after the snapshot's
-`generated_at` (to the second), and a warning on stderr says so. If that
+`generated_at` (to the second), or if its date, to the minute, is not the
+one the snapshot recorded for it. A warning on stderr says so. If that
 `generated_at` is missing or unreadable, every file is treated as
 modified, with a warning. The `files` dates stay in the metadata block
 for now.

@@ -707,10 +707,11 @@ class TestSinceSameMinute(unittest.TestCase):
         """
         A 4.7 snapshot only has minute dates per file, so their seconds
         cannot be recovered; only `generated_at` is recorded to the second.
-        A file is modified if its date is at or after `generated_at` (a
-        file saved within that very second is included: in doubt, the file
-        goes in the delta). A file missing from the snapshot is added. A
-        warning on stderr says the delta was made from dates.
+        A file still dated within its recorded minute is modified if its
+        date is at or after `generated_at` (a file saved within that very
+        second is included: in doubt, the file goes in the delta). A file
+        missing from the snapshot is added. A warning on stderr says the
+        delta was made from dates.
         """
         from contextlib import redirect_stderr
         from code_assembler.delta import get_delta
@@ -739,6 +740,47 @@ class TestSinceSameMinute(unittest.TestCase):
         with redirect_stderr(StringIO()):
             modified, _, _ = get_delta(str(v1), files)
         self.assertIn(str(self.calc.resolve()), modified)
+
+    def test_since_on_a_4_7_snapshot_detects_a_file_replaced_by_an_older_one(self):
+        """
+        A snapshot is made with 4.7, then calc.py is replaced by another
+        version whose date is older: a restored backup, `cp -p`, an
+        extracted archive. Its date is before `generated_at`, so comparing
+        with that alone answered "No changes detected", whereas 4.7.1 saw
+        that the date was not the recorded one. The recorded date, to the
+        minute, is compared as well; if it is missing or unreadable, there
+        is nothing to compare with and the file is modified.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        files = {str(self.calc.resolve()), str(self.other.resolve())}
+        v1 = self._assemble("v1.md")
+        self._make_4_7_snapshot(v1, "2026-12-18 10:00:20")
+        with redirect_stderr(StringIO()):
+            self.assertEqual(get_delta(str(v1), files), (set(), set(), set()))
+
+        self.calc.write_text("RATE = 0.10\n", encoding="utf-8")
+        os.utime(self.calc, (self.at(9, 15, 0), self.at(9, 15, 0)))
+        with redirect_stderr(StringIO()):
+            self.assertEqual(
+                get_delta(str(v1), files), ({str(self.calc.resolve())}, set(), set()))
+            delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+        self.assertIn("RATE = 0.10", delta)
+
+        # calc.py back to its recorded date, which the snapshot has lost
+        os.utime(self.calc, (self.at(10, 0, 5), self.at(10, 0, 5)))
+        original = v1.read_text(encoding="utf-8")
+        calc_date = next(line for line in original.splitlines()
+                         if 'calc.py": "2026-12-18 10:00"' in line)
+        for recorded in ('"18/12/2026"', "null"):
+            with self.subTest(recorded=recorded):
+                v1.write_text(original.replace(
+                    calc_date, calc_date.replace('"2026-12-18 10:00"', recorded)),
+                    encoding="utf-8")
+                with redirect_stderr(StringIO()):
+                    self.assertEqual(
+                        get_delta(str(v1), files), ({str(self.calc.resolve())}, set(), set()))
 
     def test_since_treats_every_file_as_modified_when_generated_at_is_unreadable(self):
         """

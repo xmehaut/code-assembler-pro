@@ -114,13 +114,17 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
     A file present in the snapshot is modified:
     - if the snapshot has `hashes`: when its SHA-256 differs. No date is
       looked at, so a `touch` or a fresh checkout changes nothing;
-    - otherwise (4.7 snapshot): when its modification date is at or after
-      the snapshot's `generated_at`, compared to the second. A file saved
-      during that very second is included — in doubt, a file goes in the
-      delta. Per-file dates were recorded to the minute and cannot tell
-      10:00:05 from 10:00:40, so they are not used. Without a readable
-      `generated_at`, every file is modified. Either way a warning goes to
-      stderr.
+    - otherwise (4.7 snapshot), from dates, when either is true:
+      - its modification date is at or after the snapshot's
+        `generated_at`, compared to the second. A file saved during that
+        very second is included — in doubt, a file goes in the delta;
+      - its modification date, to the minute, is not the one recorded for
+        it, or that one is missing or unreadable.
+      Neither is enough alone: dates recorded to the minute can't tell
+      10:00:05 from 10:00:40, and `generated_at` misses a file replaced by
+      an older one (restored backup, `cp -p`, extracted archive). Without
+      a readable `generated_at`, every file is modified. Either way a
+      warning goes to stderr.
     A file absent from the snapshot is added.
     """
     manifest = read_manifest(md_file)
@@ -140,10 +144,11 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
         else:
             _warn(
                 f"--since: {md_file} has no content hashes (written by 4.7 or "
-                "earlier). Changes were detected from modification dates, "
-                f"compared with its generated_at ({manifest.generated_at}); a "
-                "file saved during that second counts as modified. Regenerate "
-                "the snapshot to compare file contents."
+                "earlier). Changes were detected from modification dates: a "
+                "file counts as modified if it was saved at or after the "
+                f"snapshot's generated_at ({manifest.generated_at}), or if its "
+                "date is not the one recorded in the snapshot. Regenerate the "
+                "snapshot to compare file contents."
             )
     matches = _match_files(current_files, manifest.paths)
     modified = {path for path, key in matches.items()
@@ -226,7 +231,11 @@ def _has_changed(abs_path: str, snapshot_key: str, manifest: SnapshotManifest) -
         # generated_at is truncated to the second: `>=` keeps every file
         # saved during that second, including on filesystems whose dates
         # are themselves truncated to the second.
-        return mtime >= manifest.generated_at
+        if mtime >= manifest.generated_at:
+            return True
+        # Older than the snapshot, but is it the file it recorded? A date
+        # missing from `files` (None) never compares equal.
+        return mtime.replace(second=0, microsecond=0) != manifest.files.get(snapshot_key)
     except OSError:
         return True
 
