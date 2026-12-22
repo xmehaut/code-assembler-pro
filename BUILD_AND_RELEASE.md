@@ -108,7 +108,8 @@ install made with `uv sync --locked` — which is how CI installs.
 Also check `src/code_assembler/constants.py`'s `__version__` fallback
 string (used only in dev mode, when the package isn't properly
 pip-installed and `importlib.metadata` has nothing to read) — keep it in
-sync so it doesn't silently drift from `pyproject.toml`.
+sync so it doesn't silently drift from `pyproject.toml`. The test suite
+fails if the two differ (`test_version_fallback_matches_pyproject`).
 
 Verify that `code-assembler --version` returns the correct version.
 

@@ -16,6 +16,7 @@ Bugs covered:
     [9] core        — write_file_content return value ignored → silent data loss
     [10] interactive — use_default_excludes double-application
     [11] delta       — --since misses an edit made within the same minute
+    [12] constants   — __version__ fallback out of date with pyproject.toml
 """
 
 import argparse
@@ -782,6 +783,37 @@ class TestSinceSameMinute(unittest.TestCase):
         self.assertEqual(hashes[calc_key], expected)
         self.assertEqual(len(hashes), 2)
         self.assertEqual(set(hashes), set(self._metadata(out)["files"]))
+
+
+# ---------------------------------------------------------------------------
+# [12] constants — __version__ fallback out of date with pyproject.toml
+# ---------------------------------------------------------------------------
+
+class TestVersionFallback(unittest.TestCase):
+
+    def test_version_fallback_matches_pyproject(self):
+        """
+        Run from a source checkout without `pip install`, there is no
+        package metadata to read, and `__version__` falls back to a string
+        written by hand in constants.py. In 4.7.1 that string still said
+        4.6.1, so snapshots generated from the sources announced
+        `generator_version: "4.6.1"`, even though BUILD_AND_RELEASE.md
+        asked to keep it in sync. The fallback is executed here with the
+        metadata lookup made to fail, and compared with pyproject.toml.
+        """
+        import runpy
+        import tomllib
+        from importlib.metadata import PackageNotFoundError
+
+        root = Path(__file__).resolve().parent.parent
+        with open(root / "pyproject.toml", "rb") as f:
+            expected = tomllib.load(f)["project"]["version"]
+
+        with patch("importlib.metadata.version",
+                   side_effect=PackageNotFoundError("code-assembler-pro")):
+            namespace = runpy.run_path(str(root / "src" / "code_assembler" / "constants.py"))
+
+        self.assertEqual(namespace["__version__"], expected)
 
 
 if __name__ == "__main__":
