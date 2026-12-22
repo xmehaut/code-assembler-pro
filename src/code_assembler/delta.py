@@ -13,8 +13,9 @@ import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Iterator, Optional, Set, Tuple
+from typing import Callable, Dict, Iterator, Optional, Set, Tuple
 
 from .utils import file_sha256
 
@@ -206,9 +207,9 @@ def _locate_snapshot(
 
     This is a guess, so it warns on stderr whenever it may be wrong: the
     directory is not the current one, another one holds more files, or
-    none was retained. In the last two cases files may be reported for no
-    reason, and the delta says so itself (`note`), since an LLM reading it
-    doesn't see stderr.
+    none was retained. In the last two cases the lists may be wrong, and
+    the delta says so itself (`note`), since an LLM reading it doesn't see
+    stderr.
     """
     def locate(root: str, keys: Dict[str, str]) -> Tuple[Dict[str, str], int]:
         files = {_absolute(os.path.join(root, path)): key for path, key in keys.items()}
@@ -235,12 +236,14 @@ def _locate_snapshot(
             f"--since: the paths in {md_file} were read from the current "
             f"directory ({cwd}), where {cwd_count} of its {total} files {exist}, "
             f"but {best_root} holds {best_count}. If the snapshot was made there, "
-            "run --since from there: files may be wrongly reported here."
+            "the delta may be wrong, and a changed file may be missing: run "
+            "--since from there."
         )
         return _LocatedSnapshot(cwd, cwd_files, note=(
             f"Only {cwd_count} of the {total} files listed in the snapshot {exist} "
             f"where this delta was made from; another directory holds {best_count}. "
-            "Files below may be wrongly listed as added or deleted."
+            "If the snapshot was made there, the lists below may be wrong, and "
+            "a changed file may be missing."
         ))
     if cwd_count:
         return _LocatedSnapshot(cwd, cwd_files)
@@ -294,40 +297,53 @@ def _pair_files(current_files: Set[str], located: _LocatedSnapshot) -> Dict[str,
     `staging/settings.py` would be paired with a known `settings.py`, and
     left out of the delta if it is a copy of it.
 
-    Links are resolved only for a file that comes from outside the tree of
-    the snapshot, e.g. through a symlink to the project. Within that tree,
-    a link is a path of its own: resolving it would pair a new link with
-    the known file it leads to, and leave it out of the delta too.
+    Links are resolved on the way into the snapshot's tree only, e.g.
+    through a symlink to the project (`_path_in_snapshot`).
     """
     if not located.files:
         return {}
-    pairs = {path: located.files[_absolute(path)]
-             for path in current_files if _absolute(path) in located.files}
-
-    trees = [Path(_absolute(located.root)),
-             Path(os.path.commonpath([os.path.dirname(path) for path in located.files]))]
-    outside = {path: path for path in current_files
-               if path not in pairs
-               and not any(Path(_absolute(path)).is_relative_to(tree) for tree in trees)}
-    if outside:
-        known = _by_real_path(located.files)
-        for real, path in _by_real_path(outside).items():
-            if real in known:
-                pairs[path] = known[real]
+    in_snapshot = _path_in_snapshot(located)
+    pairs = {}
+    for path in current_files:
+        key = located.files.get(_absolute(path)) or located.files.get(in_snapshot(path))
+        if key is not None:
+            pairs[path] = key
     return pairs
 
 
-def _by_real_path(paths: Dict[str, str]) -> Dict[str, str]:
-    """`paths` with its keys resolved. Paths leading to the same file are
-    left out: which one is meant can't be told."""
-    resolved: Dict[str, str] = {}
-    ambiguous = set()
-    for path, value in paths.items():
-        real = _absolute(os.path.realpath(path))
-        if real in resolved:
-            ambiguous.add(real)
-        resolved[real] = value
-    return {real: value for real, value in resolved.items() if real not in ambiguous}
+def _path_in_snapshot(located: _LocatedSnapshot) -> Callable[[str], str]:
+    """
+    Return a function giving the path a file has in the snapshot's tree,
+    when it may have been reached through a link leading there.
+
+    It takes the topmost parent directory whose real path is in the tree,
+    and appends the rest as it is. Links in that rest are not resolved:
+    within the tree, a link is a path of its own. Resolving it would pair
+    a new link with the known file it leads to, and leave it out of the
+    delta.
+
+    The tree is the snapshot's directory, plus the one holding the files
+    outside of it (keys in `../`), if any.
+    """
+    root = Path(_absolute(located.root))
+    beyond = [os.path.dirname(path) for path in located.files
+              if not Path(path).is_relative_to(root)]
+    trees = [root] + ([Path(os.path.commonpath(beyond))] if beyond else [])
+
+    @lru_cache(maxsize=None)
+    def real(directory: Path) -> Path:
+        return Path(_absolute(os.path.realpath(directory)))
+
+    def in_snapshot(path: str) -> str:
+        absolute = Path(_absolute(path))
+        for parent in reversed(absolute.parents):
+            for tree in trees:
+                if real(parent).is_relative_to(real(tree)):
+                    inside = real(parent).relative_to(real(tree))
+                    return str(tree / inside / absolute.relative_to(parent))
+        return str(absolute)
+
+    return in_snapshot
 
 
 def _without_common_climb(snapshot: Set[str]) -> Dict[str, str]:

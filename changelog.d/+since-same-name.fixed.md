@@ -8,5 +8,5 @@ used as soon as it holds one of the snapshot's files. Otherwise `--since`
 looks for the directory above the files. It warns on stderr when it used
 another directory, when another one holds more of the snapshot's files,
 and when it found none; in the last two cases the delta says so too,
-since files may then be reported for no reason. A path going through a
-symlink to the project is recognized.
+since its lists may then be wrong. A path going through a symlink to the
+project is recognized, and a new link inside the project is reported.

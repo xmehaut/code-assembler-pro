@@ -993,6 +993,74 @@ class TestSinceSameMinute(unittest.TestCase):
         _, added, deleted = self._delta(v1, self.project / "alias")
         self.assertEqual((added, deleted), ({"project/alias/calc.py"}, set()))
 
+    def test_since_through_an_outer_link_reports_a_new_link_inside_the_project(self):
+        """
+        The two cases above at once: the project is reached through a link
+        (link -> project), and holds a new link (alias -> pkg). Resolving
+        the whole path went through both, and paired link/alias/calc.py
+        with pkg/calc.py: on link/alias alone, the delta said "No changes
+        detected"; on link, the real pkg/calc.py came out as new. Only the
+        way into the project is resolved, and the rest is kept as is.
+        """
+        pkg = self.project / "pkg"
+        pkg.mkdir()
+        self.calc.rename(pkg / "calc.py")
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        link = self.tmp / "link"
+        self._link_directory(link, self.project)
+        self._link_directory(self.project / "alias", pkg)
+
+        expected = (set(), {"link/alias/calc.py"}, set())
+        with self.subTest(scope="link/alias"):
+            self.assertEqual(self._delta(v1, link / "alias"), expected)
+        with self.subTest(scope="link"):
+            # Listed by hand: rglob() doesn't go through links
+            from code_assembler.delta import get_delta
+            files = {str(link / f) for f in ("other.py", "pkg/calc.py", "alias/calc.py")}
+            self.assertEqual(
+                get_delta(str(v1), files), (set(), {str(link / "alias/calc.py")}, set()))
+
+    def test_since_through_a_link_next_to_the_project_and_its_shared_files(self):
+        """
+        Snapshot of project/ and ../shared, then `--since` through a link
+        sitting next to both. The link is not in the project, even though
+        it is in the directory holding all of the snapshot's files.
+        """
+        from code_assembler.core import assemble_codebase
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        (shared / "x.py").write_text("X = 1\n", encoding="utf-8")
+        link = self.tmp / "link"
+        self._link_directory(link, self.project)
+        os.chdir(self.project)
+        v1 = self.tmp / "v1.md"
+        assemble_codebase(paths=[".", "../shared"], extensions=[".py"],
+                          output=str(v1), show_progress=False)
+        self.assertEqual(self._delta(v1, link), (set(), set(), set()))
+
+    def test_since_warns_that_a_changed_file_may_be_missing(self):
+        """
+        Snapshot made in project/, then `--since .` from project/api.
+        api/__init__.py has just been emptied: compared with the empty
+        __init__.py of the root, it looks unchanged and is not in the
+        delta. The summary spoke of files wrongly added or deleted only.
+        """
+        api = self.project / "api"
+        api.mkdir()
+        (self.project / "__init__.py").write_text("", encoding="utf-8")
+        (api / "__init__.py").write_text("VERSION = 1\n", encoding="utf-8")
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        (api / "__init__.py").write_text("", encoding="utf-8")
+
+        os.chdir(api)
+        delta, err = self._delta_document(v1, api)
+        self.assertNotIn("Modified", delta)
+        for text in (delta, err):
+            self.assertIn("If the snapshot was made there", text)
+            self.assertIn("a changed file may be missing", text)
+
     def test_since_says_so_when_a_snapshot_with_mixed_paths_cannot_be_located(self):
         """
         Snapshot made from project/ of its own files and of ../shared:
