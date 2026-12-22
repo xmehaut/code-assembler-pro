@@ -4,6 +4,7 @@ Demonstrates assembling several sub-projects in a single pass, each into
 its own Markdown snapshot, cross-linked via depends_on / siblings.
 """
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[1] / "src"))
@@ -12,10 +13,13 @@ from code_assembler import assemble_modules
 
 def run_modules_demo():
     root = Path(__file__).resolve().parents[1]
+    # Not in the repository: a later assembly that includes .md files
+    # would sweep these snapshots up as content.
+    out_dir = Path(tempfile.mkdtemp(prefix="code_assembler_modules_"))
 
     config = {
         "extensions": [".py"],
-        "output": "monorepo_snapshot.md",
+        "output": str(out_dir / "monorepo_snapshot.md"),
         "show_progress": True,
         "modules": {
             # "shared" has no depends_on — nothing else in this demo config
@@ -24,11 +28,11 @@ def run_modules_demo():
                 "paths": [str(root / "src" / "code_assembler")],
                 "description": "Core library code",
             },
-            # "rebuilder" gets its own extensions override (still .py here,
-            # but this is where a module could ask for .ts, .rs, etc.
-            # instead of inheriting the root's) and declares a dependency
-            # on "shared" — purely declarative, just echoed into its
-            # frontmatter, not verified against real imports.
+            # "tests" inherits the root's extensions, sets its own
+            # exclude_patterns (a module's key replaces the root's, it is
+            # never merged with it) and declares a dependency on "shared" —
+            # purely declarative, just echoed into its frontmatter, not
+            # verified against real imports.
             "tests": {
                 "paths": [str(root / "tests")],
                 "description": "Test suite",

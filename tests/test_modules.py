@@ -503,5 +503,38 @@ class TestSiblingsFrontmatter(unittest.TestCase):
         self.assertEqual(api_fm["description"], "REST API — auth, billing, webhooks")
 
 
+class TestModulesExample(unittest.TestCase):
+
+    def test_modules_example_writes_nothing_in_the_current_directory(self):
+        """
+        examples/modules_usage.py wrote monorepo_snapshot_shared.md and
+        monorepo_snapshot_tests.md in the current directory, though the
+        4.7.0 changelog said it used a temporary one. Run from the
+        repository, it left two untracked snapshots that a later assembly
+        with `.md` files would include as content.
+        """
+        import subprocess
+
+        example = Path(__file__).resolve().parent.parent / "examples" / "modules_usage.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd, scratch = Path(tmp) / "cwd", Path(tmp) / "scratch"
+            cwd.mkdir()
+            scratch.mkdir()
+            env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+            # Where tempfile looks, per system: the outputs go away with the test
+            env.update(TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
+            result = subprocess.run(
+                [sys.executable, str(example)], cwd=cwd, env=env,
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("2 succeeded, 0 failed", result.stdout)
+            self.assertEqual(list(cwd.iterdir()), [])
+            self.assertEqual(
+                sorted(p.name for p in scratch.rglob("*.md")),
+                ["monorepo_snapshot_shared.md", "monorepo_snapshot_tests.md"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
