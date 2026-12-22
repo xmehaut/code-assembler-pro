@@ -15,6 +15,7 @@ Bugs covered:
     [8] utils       — no timeout on subprocess → potential infinite hang
     [9] core        — write_file_content return value ignored → silent data loss
     [10] interactive — use_default_excludes double-application
+    [11] delta       — --since misses an edit made within the same minute
 """
 
 import argparse
@@ -560,6 +561,227 @@ class TestInteractiveUseDefaultExcludes(unittest.TestCase):
                 count, 1,
                 f"Pattern '{p}' appears {count} times — use_default_excludes double-application bug"
             )
+
+
+# ---------------------------------------------------------------------------
+# [11] delta — --since misses an edit made within the same minute
+# ---------------------------------------------------------------------------
+
+class TestSinceSameMinute(unittest.TestCase):
+    """
+    Up to 4.7.1, `--since` decided that a file had changed by comparing its
+    modification date, truncated to the minute, with the date recorded in
+    the snapshot. A file saved at 10:00:05, assembled, then edited and
+    saved again at 10:00:40 had the same minute both times: it was left out
+    of the delta without any warning, and the LLM went on working on the
+    old code. Conversely, a `touch` (or a checkout) with no change of
+    content made a file "modified".
+
+    New snapshots record a SHA-256 fingerprint of each file under `hashes`,
+    and `--since` compares fingerprints only. A 4.7 snapshot has no
+    `hashes`: `--since` then falls back to the snapshot's `generated_at`,
+    which is recorded to the second.
+    """
+
+    EDIT_DAY = (2026, 12, 18)
+
+    def setUp(self):
+        from datetime import datetime
+        self.tmp = Path(tempfile.mkdtemp())
+        self.project = self.tmp / "project"
+        self.project.mkdir()
+        self.calc = self.project / "calc.py"
+        self.other = self.project / "other.py"
+        self.calc.write_text("RATE = 0.20\n", encoding="utf-8")
+        self.other.write_text("UNCHANGED = True\n", encoding="utf-8")
+        self.at = lambda h, m, s: datetime(*self.EDIT_DAY, h, m, s).timestamp()
+        for f in (self.calc, self.other):
+            os.utime(f, (self.at(10, 0, 5), self.at(10, 0, 5)))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def _assemble(self, name, since=None):
+        from code_assembler.core import assemble_codebase
+        out = self.tmp / name
+        assemble_codebase(
+            paths=[str(self.project)], extensions=[".py"], output=str(out),
+            since=str(since) if since else None, show_progress=False,
+        )
+        return out
+
+    @staticmethod
+    def _metadata(snapshot: Path) -> dict:
+        import re
+        content = snapshot.read_text(encoding="utf-8")
+        blocks = re.findall(r"<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->", content, re.DOTALL)
+        return json.loads(blocks[-1])
+
+    def _make_4_7_snapshot(self, snapshot: Path, generated_at) -> None:
+        """Rewrite a snapshot's metadata block as 4.7.1 wrote it: no
+        `hashes`, minute dates under `files`, `generated_at` to the second
+        (or absent, if `generated_at` is None)."""
+        import re
+        content = snapshot.read_text(encoding="utf-8")
+        meta = self._metadata(snapshot)
+        meta.pop("hashes")
+        meta["version"] = "4.7.1"
+        if generated_at is None:
+            meta.pop("generated_at")
+        else:
+            meta["generated_at"] = generated_at
+        head = content[:content.rindex("<!-- CODE_ASSEMBLER_METADATA")]
+        snapshot.write_text(
+            head + "<!-- CODE_ASSEMBLER_METADATA\n" + json.dumps(meta, indent=2) + "\n-->",
+            encoding="utf-8",
+        )
+        self.assertNotIn("hashes", self._metadata(snapshot))
+
+    def _edit_calc_at_10_00_40(self):
+        self.calc.write_text("RATE = 0.55\n", encoding="utf-8")
+        os.utime(self.calc, (self.at(10, 0, 40), self.at(10, 0, 40)))
+
+    def test_since_detects_edit_within_the_same_minute(self):
+        """
+        The auditor's scenario: calc.py saved at 10:00:05, snapshot v1.md
+        assembled, calc.py edited (RATE = 0.20 -> 0.55) and saved at
+        10:00:40. The delta must contain the edit, and only the edit —
+        with a new snapshot (fingerprints) and with a 4.7 snapshot
+        (generated at 10:00:20, i.e. between the two saves).
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        for kind in ("with hashes", "4.7, without hashes"):
+            with self.subTest(snapshot=kind):
+                self.calc.write_text("RATE = 0.20\n", encoding="utf-8")
+                os.utime(self.calc, (self.at(10, 0, 5), self.at(10, 0, 5)))
+                v1 = self._assemble("v1.md")
+                if kind.startswith("4.7"):
+                    self._make_4_7_snapshot(v1, "2026-12-18 10:00:20")
+
+                self._edit_calc_at_10_00_40()
+
+                with redirect_stderr(StringIO()):
+                    modified, added, deleted = get_delta(
+                        str(v1), {str(self.calc.resolve()), str(self.other.resolve())})
+                    delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+
+                self.assertEqual(modified, {str(self.calc.resolve())})
+                self.assertEqual((added, deleted), (set(), set()))
+                self.assertIn("RATE = 0.55", delta)
+                self.assertNotIn("UNCHANGED = True", delta)
+
+    def test_since_ignores_touch_when_hashes_are_present(self):
+        """
+        A `touch`, a checkout or a fresh clone changes every file's date
+        without changing its content. With fingerprints in the snapshot,
+        no date enters the decision: nothing is reported as modified, and
+        nothing is written to stderr.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        v1 = self._assemble("v1.md")
+        later = self.at(15, 30, 0)
+        for f in (self.calc, self.other):
+            os.utime(f, (later, later))
+
+        err = StringIO()
+        with redirect_stderr(err):
+            modified, added, deleted = get_delta(
+                str(v1), {str(self.calc.resolve()), str(self.other.resolve())})
+            delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+
+        self.assertEqual((modified, added, deleted), (set(), set(), set()))
+        self.assertIn("No changes detected", delta)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_since_falls_back_to_generated_at_on_a_4_7_snapshot(self):
+        """
+        A 4.7 snapshot only has minute dates per file, so their seconds
+        cannot be recovered; only `generated_at` is recorded to the second.
+        A file is modified if its date is at or after `generated_at` (a
+        file saved within that very second is included: in doubt, the file
+        goes in the delta). A file missing from the snapshot is added. A
+        warning on stderr says the delta was made from dates.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        v1 = self._assemble("v1.md")
+        self._make_4_7_snapshot(v1, "2026-12-18 10:00:20")
+
+        # Saved 15 s after the snapshot, content unchanged: dates can't tell.
+        os.utime(self.other, (self.at(10, 0, 35), self.at(10, 0, 35)))
+        new_file = self.project / "new.py"
+        new_file.write_text("NEW = 1\n", encoding="utf-8")
+
+        files = {str(p.resolve()) for p in (self.calc, self.other, new_file)}
+        err = StringIO()
+        with redirect_stderr(err):
+            modified, added, deleted = get_delta(str(v1), files)
+
+        self.assertEqual(modified, {str(self.other.resolve())})
+        self.assertEqual(added, {str(new_file.resolve())})
+        self.assertEqual(deleted, set())
+        self.assertIn("modification dates", err.getvalue())
+        self.assertIn("generated_at", err.getvalue())
+
+        # Boundary: a file dated exactly at generated_at's second.
+        os.utime(self.calc, (self.at(10, 0, 20), self.at(10, 0, 20)))
+        with redirect_stderr(StringIO()):
+            modified, _, _ = get_delta(str(v1), files)
+        self.assertIn(str(self.calc.resolve()), modified)
+
+    def test_since_treats_every_file_as_modified_when_generated_at_is_unreadable(self):
+        """
+        A 4.7 snapshot whose `generated_at` is missing or unreadable gives
+        nothing to compare dates with: every file present in the snapshot
+        is modified, never silently skipped, and stderr says why.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        files = {str(self.calc.resolve()), str(self.other.resolve())}
+        for generated_at in (None, "18/12/2026 10h00"):
+            with self.subTest(generated_at=generated_at):
+                v1 = self._assemble("v1.md")
+                self._make_4_7_snapshot(v1, generated_at)
+
+                err = StringIO()
+                with redirect_stderr(err):
+                    modified, added, deleted = get_delta(str(v1), files)
+
+                self.assertEqual(modified, files)
+                self.assertEqual((added, deleted), (set(), set()))
+                self.assertIn("generated_at", err.getvalue())
+                self.assertIn("every file", err.getvalue())
+
+    def test_metadata_hashes_are_computed_on_the_source_bytes(self):
+        """
+        The fingerprint identifies the file on disk, not what was rendered
+        into the snapshot: with `--compress`, the rendered text of a Python
+        file is only its signatures, yet `hashes` must still hold the
+        SHA-256 of the full source, so that a later run without
+        `--compress` agrees on which files changed.
+        """
+        import hashlib
+        from code_assembler.core import assemble_codebase
+
+        self.calc.write_bytes(b"def rate():\r\n    return 0.20\r\n")
+        out = self.tmp / "compressed.md"
+        assemble_codebase(
+            paths=[str(self.project)], extensions=[".py"], output=str(out),
+            compress=True, show_progress=False,
+        )
+        hashes = self._metadata(out)["hashes"]
+        calc_key = next(k for k in hashes if k.endswith("calc.py"))
+        expected = "sha256:" + hashlib.sha256(self.calc.read_bytes()).hexdigest()
+
+        self.assertEqual(hashes[calc_key], expected)
+        self.assertEqual(len(hashes), 2)
+        self.assertEqual(set(hashes), set(self._metadata(out)["files"]))
 
 
 if __name__ == "__main__":

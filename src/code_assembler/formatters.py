@@ -15,7 +15,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from .config import FileEntry, CodebaseStats, AssemblerConfig
 from .constants import LANGUAGE_MAP, EMOJI, __version__, REPO_URL
-from .utils import slugify_path, format_file_size, format_number
+from .utils import slugify_path, format_file_size, format_number, file_sha256
 
 
 class MarkdownFormatter:
@@ -265,8 +265,15 @@ class MarkdownFormatter:
         This block stores exact relative paths (relative to the current working directory)
         and modification times. Using the CWD ensures path consistency across
         full and partial (delta) assembly runs.
+
+        `hashes` maps the same paths to "sha256:<hex>" of each source
+        file's bytes. It is what `--since` compares: dates recorded to the
+        minute missed an edit saved within the same minute, and flagged a
+        `touch` as a change. `files` keeps the dates alongside, for
+        readers of 4.7 snapshots and until the roadmap removes them.
         """
         meta_files = {}
+        meta_hashes = {}
 
         # Use Current Working Directory as the stable root for all relative paths
         common_root = os.getcwd()
@@ -282,8 +289,10 @@ class MarkdownFormatter:
                     mtime = datetime.fromtimestamp(
                         os.path.getmtime(e.path)
                     ).strftime("%Y-%m-%d %H:%M")
+                    digest = file_sha256(e.path)
 
                     meta_files[rel_path] = mtime
+                    meta_hashes[rel_path] = digest
                 except (OSError, ValueError):
                     # Skip files that cannot be accessed or are on different drives (Windows)
                     continue
@@ -291,7 +300,8 @@ class MarkdownFormatter:
         metadata = {
             "version": __version__,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "files": meta_files
+            "files": meta_files,
+            "hashes": meta_hashes,
         }
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers

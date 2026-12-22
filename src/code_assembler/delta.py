@@ -10,16 +10,38 @@ since the last assembly.
 import json
 import os
 import re
+import sys
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, Set, Tuple
+from typing import Dict, Optional, Set, Tuple
+
+from .utils import file_sha256
 
 _METADATA_RE = re.compile(r'<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->', re.DOTALL)
 
 
-def extract_metadata(md_file: str) -> Dict[str, datetime]:
-    """Extract the {path: datetime} dict from the hidden metadata block."""
-    result: Dict[str, datetime] = {}
+@dataclass
+class SnapshotManifest:
+    """
+    What `--since` needs from a snapshot's metadata block.
+
+    `hashes` is None for a snapshot written by 4.7 or earlier, which only
+    recorded dates: per file to the minute (`files`), and `generated_at`
+    to the second. `generated_at` is None if absent or unreadable.
+    """
+    paths: Set[str] = field(default_factory=set)
+    files: Dict[str, datetime] = field(default_factory=dict)
+    hashes: Optional[Dict[str, str]] = None
+    generated_at: Optional[datetime] = None
+
+
+def read_manifest(md_file: str) -> Optional[SnapshotManifest]:
+    """
+    Read the hidden metadata block of a snapshot. Returns None if the
+    snapshot has no metadata block or cannot be read; read errors are
+    reported, a missing block is not (pre-metadata snapshots).
+    """
     try:
         with open(md_file, 'r', encoding='utf-8') as f:
             content = f.read()
@@ -27,14 +49,30 @@ def extract_metadata(md_file: str) -> Dict[str, datetime]:
         match = _METADATA_RE.search(content)
         if not match:
             # Old snapshot without metadata — caller treats all files as new
-            return result
+            return None
 
         data = json.loads(match.group(1))
+        manifest = SnapshotManifest()
+
         for path, date_str in data.get('files', {}).items():
+            manifest.paths.add(path)
             try:
-                result[path] = datetime.strptime(date_str, "%Y-%m-%d %H:%M")
-            except ValueError:
+                manifest.files[path] = datetime.strptime(date_str, "%Y-%m-%d %H:%M")
+            except (TypeError, ValueError):
                 continue
+
+        hashes = data.get('hashes')
+        if isinstance(hashes, dict):
+            manifest.hashes = {str(k): str(v) for k, v in hashes.items()}
+            manifest.paths = set(manifest.hashes)
+
+        try:
+            manifest.generated_at = datetime.strptime(
+                data.get('generated_at'), "%Y-%m-%d %H:%M:%S")
+        except (TypeError, ValueError):
+            manifest.generated_at = None
+
+        return manifest
 
     except FileNotFoundError:
         pass  # Safe: caller checks existence before calling in most paths
@@ -46,7 +84,21 @@ def extract_metadata(md_file: str) -> Dict[str, datetime]:
     except Exception as exc:
         print(f"  [!] Unexpected error reading snapshot metadata: {exc}")
 
-    return result
+    return None
+
+
+def extract_metadata(md_file: str) -> Dict[str, datetime]:
+    """
+    Extract the {path: datetime} dict (dates to the minute) from the hidden
+    metadata block. Kept for existing callers: `--since` no longer decides
+    anything from these dates — see `get_delta`.
+    """
+    manifest = read_manifest(md_file)
+    return dict(manifest.files) if manifest else {}
+
+
+def _warn(message: str) -> None:
+    print(f"  [!] {message}", file=sys.stderr)
 
 
 def normalize_key(path: str) -> str:
@@ -55,11 +107,45 @@ def normalize_key(path: str) -> str:
 
 
 def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str], Set[str]]:
-    snapshot = extract_metadata(md_file)
+    """
+    Compare `current_files` with the snapshot `md_file`; returns
+    (modified, added, deleted).
+
+    A file present in the snapshot is modified:
+    - if the snapshot has `hashes`: when its SHA-256 differs. No date is
+      looked at, so a `touch` or a fresh checkout changes nothing;
+    - otherwise (4.7 snapshot): when its modification date is at or after
+      the snapshot's `generated_at`, compared to the second. A file saved
+      during that very second is included — in doubt, a file goes in the
+      delta. Per-file dates were recorded to the minute and cannot tell
+      10:00:05 from 10:00:40, so they are not used. Without a readable
+      `generated_at`, every file is modified. Either way a warning goes to
+      stderr.
+    A file absent from the snapshot is added.
+    """
+    manifest = read_manifest(md_file)
 
     # No metadata → treat everything as new (backwards compat with old snapshots)
-    if not snapshot:
+    if manifest is None or not manifest.paths:
         return set(current_files), set(current_files), set()
+
+    if manifest.hashes is None:
+        if manifest.generated_at is None:
+            _warn(
+                f"--since: {md_file} has no content hashes (written by 4.7 or "
+                "earlier) and no readable generated_at: every file it lists "
+                "is treated as modified. Regenerate the snapshot to compare "
+                "file contents."
+            )
+        else:
+            _warn(
+                f"--since: {md_file} has no content hashes (written by 4.7 or "
+                "earlier). Changes were detected from modification dates, "
+                f"compared with its generated_at ({manifest.generated_at}); a "
+                "file saved during that second counts as modified. Regenerate "
+                "the snapshot to compare file contents."
+            )
+    snapshot = manifest.paths
 
     modified: Set[str] = set()
     added: Set[str] = set()
@@ -97,7 +183,7 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
 
         if match_key:
             matched_keys.add(match_key)
-            if _has_changed(abs_path, snapshot[match_key]):
+            if _has_changed(abs_path, match_key, manifest):
                 modified.add(abs_path)
         else:
             added.add(abs_path)
@@ -109,13 +195,18 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
     return modified, added, deleted
 
 
-def _has_changed(abs_path: str, snapshot_dt: datetime) -> bool:
+def _has_changed(abs_path: str, snapshot_key: str, manifest: SnapshotManifest) -> bool:
+    """See `get_delta` for the rule. An unreadable file counts as changed."""
     try:
-        current_mtime = datetime.fromtimestamp(
-            os.path.getmtime(abs_path)
-        ).replace(second=0, microsecond=0)
-        snapshot_mtime = snapshot_dt.replace(second=0, microsecond=0)
-        return current_mtime != snapshot_mtime
+        if manifest.hashes is not None:
+            return file_sha256(abs_path) != manifest.hashes.get(snapshot_key)
+        if manifest.generated_at is None:
+            return True
+        mtime = datetime.fromtimestamp(os.path.getmtime(abs_path))
+        # generated_at is truncated to the second: `>=` keeps every file
+        # saved during that second, including on filesystems whose dates
+        # are themselves truncated to the second.
+        return mtime >= manifest.generated_at
     except OSError:
         return True
 
