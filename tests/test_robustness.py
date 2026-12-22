@@ -15,6 +15,10 @@ Bugs covered:
     [8] utils       — no timeout on subprocess → potential infinite hang
     [9] core        — write_file_content return value ignored → silent data loss
     [10] interactive — use_default_excludes double-application
+    [11] delta       — --since misses an edit made within the same minute
+    [12] constants   — __version__ fallback out of date with pyproject.toml
+    [13] docs        — ROADMAP.md's Shipped table and footer out of date
+    [14] docs        — references to a Markdown file missing from the repository
 """
 
 import argparse
@@ -560,6 +564,608 @@ class TestInteractiveUseDefaultExcludes(unittest.TestCase):
                 count, 1,
                 f"Pattern '{p}' appears {count} times — use_default_excludes double-application bug"
             )
+
+
+# ---------------------------------------------------------------------------
+# [11] delta — --since misses an edit made within the same minute
+# ---------------------------------------------------------------------------
+
+class TestSinceSameMinute(unittest.TestCase):
+    """
+    Up to 4.7.1, `--since` decided that a file had changed by comparing its
+    modification date, truncated to the minute, with the date recorded in
+    the snapshot. A file saved at 10:00:05, assembled, then edited and
+    saved again at 10:00:40 had the same minute both times: it was left out
+    of the delta without any warning, and the LLM went on working on the
+    old code. Conversely, a `touch` (or a checkout) with no change of
+    content made a file "modified".
+
+    New snapshots record a SHA-256 fingerprint of each file under `hashes`,
+    and `--since` compares fingerprints only. A 4.7 snapshot has no
+    `hashes`: `--since` then falls back to the snapshot's `generated_at`,
+    which is recorded to the second.
+    """
+
+    EDIT_DAY = (2026, 12, 18)
+
+    def setUp(self):
+        from datetime import datetime
+        # Resolved: on macOS the temporary directory is behind a symlink
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.cwd = os.getcwd()
+        self.project = self.tmp / "project"
+        self.project.mkdir()
+        self.calc = self.project / "calc.py"
+        self.other = self.project / "other.py"
+        self.calc.write_text("RATE = 0.20\n", encoding="utf-8")
+        self.other.write_text("UNCHANGED = True\n", encoding="utf-8")
+        self.at = lambda h, m, s: datetime(*self.EDIT_DAY, h, m, s).timestamp()
+        for f in (self.calc, self.other):
+            os.utime(f, (self.at(10, 0, 5), self.at(10, 0, 5)))
+
+    def tearDown(self):
+        os.chdir(self.cwd)  # Windows can't delete the current directory
+        shutil.rmtree(self.tmp)
+
+    def _assemble(self, name, since=None):
+        from code_assembler.core import assemble_codebase
+        out = self.tmp / name
+        assemble_codebase(
+            paths=[str(self.project)], extensions=[".py"], output=str(out),
+            since=str(since) if since else None, show_progress=False,
+        )
+        return out
+
+    @staticmethod
+    def _metadata(snapshot: Path) -> dict:
+        import re
+        content = snapshot.read_text(encoding="utf-8")
+        blocks = re.findall(r"<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->", content, re.DOTALL)
+        return json.loads(blocks[-1])
+
+    def _make_4_7_snapshot(self, snapshot: Path, generated_at) -> None:
+        """Rewrite a snapshot's metadata block as 4.7.1 wrote it: no
+        `hashes`, minute dates under `files`, `generated_at` to the second
+        (or absent, if `generated_at` is None)."""
+        import re
+        content = snapshot.read_text(encoding="utf-8")
+        meta = self._metadata(snapshot)
+        meta.pop("hashes")
+        meta["version"] = "4.7.1"
+        if generated_at is None:
+            meta.pop("generated_at")
+        else:
+            meta["generated_at"] = generated_at
+        head = content[:content.rindex("<!-- CODE_ASSEMBLER_METADATA")]
+        snapshot.write_text(
+            head + "<!-- CODE_ASSEMBLER_METADATA\n" + json.dumps(meta, indent=2) + "\n-->",
+            encoding="utf-8",
+        )
+        self.assertNotIn("hashes", self._metadata(snapshot))
+
+    def _edit_calc_at_10_00_40(self):
+        self.calc.write_text("RATE = 0.55\n", encoding="utf-8")
+        os.utime(self.calc, (self.at(10, 0, 40), self.at(10, 0, 40)))
+
+    def test_since_detects_edit_within_the_same_minute(self):
+        """
+        The auditor's scenario: calc.py saved at 10:00:05, snapshot v1.md
+        assembled, calc.py edited (RATE = 0.20 -> 0.55) and saved at
+        10:00:40. The delta must contain the edit, and only the edit —
+        with a new snapshot (fingerprints) and with a 4.7 snapshot
+        (generated at 10:00:20, i.e. between the two saves).
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        for kind in ("with hashes", "4.7, without hashes"):
+            with self.subTest(snapshot=kind):
+                self.calc.write_text("RATE = 0.20\n", encoding="utf-8")
+                os.utime(self.calc, (self.at(10, 0, 5), self.at(10, 0, 5)))
+                v1 = self._assemble("v1.md")
+                if kind.startswith("4.7"):
+                    self._make_4_7_snapshot(v1, "2026-12-18 10:00:20")
+
+                self._edit_calc_at_10_00_40()
+
+                with redirect_stderr(StringIO()):
+                    modified, added, deleted = get_delta(
+                        str(v1), {str(self.calc.resolve()), str(self.other.resolve())})
+                    delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+
+                self.assertEqual(modified, {str(self.calc.resolve())})
+                self.assertEqual((added, deleted), (set(), set()))
+                self.assertIn("RATE = 0.55", delta)
+                self.assertNotIn("UNCHANGED = True", delta)
+
+    def test_since_ignores_touch_when_hashes_are_present(self):
+        """
+        A `touch`, a checkout or a fresh clone changes every file's date
+        without changing its content. With fingerprints in the snapshot,
+        no date enters the decision: nothing is reported as modified, and
+        nothing is written to stderr.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        v1 = self._assemble("v1.md")
+        later = self.at(15, 30, 0)
+        for f in (self.calc, self.other):
+            os.utime(f, (later, later))
+
+        err = StringIO()
+        with redirect_stderr(err):
+            modified, added, deleted = get_delta(
+                str(v1), {str(self.calc.resolve()), str(self.other.resolve())})
+            delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+
+        self.assertEqual((modified, added, deleted), (set(), set(), set()))
+        self.assertIn("No changes detected", delta)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_since_falls_back_to_generated_at_on_a_4_7_snapshot(self):
+        """
+        A 4.7 snapshot only has minute dates per file, so their seconds
+        cannot be recovered; only `generated_at` is recorded to the second.
+        A file still dated within its recorded minute is modified if its
+        date is at or after `generated_at` (a file saved within that very
+        second is included: in doubt, the file goes in the delta). A file
+        missing from the snapshot is added. A warning on stderr says the
+        delta was made from dates.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        v1 = self._assemble("v1.md")
+        self._make_4_7_snapshot(v1, "2026-12-18 10:00:20")
+
+        # Saved 15 s after the snapshot, content unchanged: dates can't tell.
+        os.utime(self.other, (self.at(10, 0, 35), self.at(10, 0, 35)))
+        new_file = self.project / "new.py"
+        new_file.write_text("NEW = 1\n", encoding="utf-8")
+
+        files = {str(p.resolve()) for p in (self.calc, self.other, new_file)}
+        err = StringIO()
+        with redirect_stderr(err):
+            modified, added, deleted = get_delta(str(v1), files)
+
+        self.assertEqual(modified, {str(self.other.resolve())})
+        self.assertEqual(added, {str(new_file.resolve())})
+        self.assertEqual(deleted, set())
+        self.assertIn("modification dates", err.getvalue())
+        self.assertIn("generated_at", err.getvalue())
+
+        # Boundary: a file dated exactly at generated_at's second.
+        os.utime(self.calc, (self.at(10, 0, 20), self.at(10, 0, 20)))
+        with redirect_stderr(StringIO()):
+            modified, _, _ = get_delta(str(v1), files)
+        self.assertIn(str(self.calc.resolve()), modified)
+
+    def test_since_on_a_4_7_snapshot_detects_a_file_replaced_by_an_older_one(self):
+        """
+        A snapshot is made with 4.7, then calc.py is replaced by another
+        version whose date is older: a restored backup, `cp -p`, an
+        extracted archive. Its date is before `generated_at`, so comparing
+        with that alone answered "No changes detected", whereas 4.7.1 saw
+        that the date was not the recorded one. The recorded date, to the
+        minute, is compared as well; if it is missing or unreadable, there
+        is nothing to compare with and the file is modified.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        files = {str(self.calc.resolve()), str(self.other.resolve())}
+        v1 = self._assemble("v1.md")
+        self._make_4_7_snapshot(v1, "2026-12-18 10:00:20")
+        with redirect_stderr(StringIO()):
+            self.assertEqual(get_delta(str(v1), files), (set(), set(), set()))
+
+        self.calc.write_text("RATE = 0.10\n", encoding="utf-8")
+        os.utime(self.calc, (self.at(9, 15, 0), self.at(9, 15, 0)))
+        with redirect_stderr(StringIO()):
+            self.assertEqual(
+                get_delta(str(v1), files), ({str(self.calc.resolve())}, set(), set()))
+            delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+        self.assertIn("RATE = 0.10", delta)
+
+        # calc.py back to its recorded date, which the snapshot has lost
+        os.utime(self.calc, (self.at(10, 0, 5), self.at(10, 0, 5)))
+        original = v1.read_text(encoding="utf-8")
+        calc_date = next(line for line in original.splitlines()
+                         if 'calc.py": "2026-12-18 10:00"' in line)
+        for recorded in ('"18/12/2026"', "null"):
+            with self.subTest(recorded=recorded):
+                v1.write_text(original.replace(
+                    calc_date, calc_date.replace('"2026-12-18 10:00"', recorded)),
+                    encoding="utf-8")
+                with redirect_stderr(StringIO()):
+                    self.assertEqual(
+                        get_delta(str(v1), files), ({str(self.calc.resolve())}, set(), set()))
+
+    def test_since_treats_every_file_as_modified_when_generated_at_is_unreadable(self):
+        """
+        A 4.7 snapshot whose `generated_at` is missing or unreadable gives
+        nothing to compare dates with: every file present in the snapshot
+        is modified, never silently skipped, and stderr says why.
+        """
+        from contextlib import redirect_stderr
+        from code_assembler.delta import get_delta
+
+        files = {str(self.calc.resolve()), str(self.other.resolve())}
+        for generated_at in (None, "18/12/2026 10h00"):
+            with self.subTest(generated_at=generated_at):
+                v1 = self._assemble("v1.md")
+                self._make_4_7_snapshot(v1, generated_at)
+
+                err = StringIO()
+                with redirect_stderr(err):
+                    modified, added, deleted = get_delta(str(v1), files)
+
+                self.assertEqual(modified, files)
+                self.assertEqual((added, deleted), (set(), set()))
+                self.assertIn("generated_at", err.getvalue())
+                self.assertIn("every file", err.getvalue())
+
+    def test_since_does_not_confuse_files_sharing_a_name(self):
+        """
+        Files were paired with snapshot keys by comparing path endings,
+        first hit wins: `project/config.py` was paired with
+        `project/api/config.py`, reported as modified against the wrong
+        file, and `project/config.py` was listed as deleted, with nothing
+        changed at all. Checked from the directory of the first run, and
+        from another one, where the recorded keys don't apply as is.
+        """
+        from code_assembler.delta import get_delta
+
+        for sub in ("api", "db"):
+            (self.project / sub).mkdir()
+            (self.project / sub / "config.py").write_text(f"NAME = '{sub}'\n", encoding="utf-8")
+        root_config = self.project / "config.py"
+        root_config.write_text("NAME = 'root'\n", encoding="utf-8")
+        files = {str(p.resolve()) for p in self.project.rglob("*.py")}
+        elsewhere = self.tmp / "elsewhere" / "deeper"
+        elsewhere.mkdir(parents=True)
+
+        os.chdir(self.tmp)
+        v1 = self._assemble("v1.md")
+        for cwd in (self.tmp, self.project, elsewhere):
+            with self.subTest(cwd=cwd.name):
+                os.chdir(cwd)
+                root_config.write_text("NAME = 'root'\n", encoding="utf-8")
+                self.assertEqual(get_delta(str(v1), files), (set(), set(), set()))
+                root_config.write_text("NAME = 'edited'\n", encoding="utf-8")
+                self.assertEqual(
+                    get_delta(str(v1), files), ({str(root_config.resolve())}, set(), set()))
+
+    def test_since_reports_a_new_file_identical_to_a_known_one(self):
+        """
+        A new empty `pkg/__init__.py` was paired, by its ending, with the
+        `__init__.py` already in the snapshot. Same name, same (empty)
+        content, so same hash: the new file would be left out of the
+        delta. It must be reported as added.
+        """
+        from code_assembler.delta import get_delta
+
+        os.chdir(self.project)
+        (self.project / "__init__.py").write_text("", encoding="utf-8")
+        v1 = self._assemble("v1.md")
+        new_file = self.project / "pkg" / "__init__.py"
+        new_file.parent.mkdir()
+        new_file.write_text("", encoding="utf-8")
+
+        files = {str(p.resolve()) for p in self.project.rglob("*.py")}
+        self.assertEqual(get_delta(str(v1), files), (set(), {str(new_file.resolve())}, set()))
+
+    def _delta(self, snapshot, scope):
+        """get_delta() on the .py files under `scope`, as paths relative
+        to self.tmp, from the current directory."""
+        from code_assembler.delta import get_delta
+        found = get_delta(str(snapshot), {str(p) for p in scope.rglob("*.py")})
+        modified, added = ({Path(p).relative_to(self.tmp).as_posix() for p in paths}
+                           for paths in found[:2])
+        return modified, added, found[2]
+
+    def test_since_reports_a_new_directory_holding_a_copy_of_a_known_file(self):
+        """
+        Same working directory all along. A snapshot of `.` has other.py
+        at the root; then a new staging/ gets a copy of it, plus x.py, and
+        `--since` runs on staging/ alone. No recorded path matched as is,
+        so files were paired by the end of their path: staging/other.py
+        with other.py, same content, "not changed". The delta announced
+        x.py only, without a word about the other new file.
+        """
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        staging = self.project / "staging"
+        staging.mkdir()
+        shutil.copy(self.other, staging / "other.py")
+        (staging / "x.py").write_text("X = 1\n", encoding="utf-8")
+
+        _, added, _ = self._delta(v1, staging)
+        self.assertEqual(added, {"project/staging/other.py", "project/staging/x.py"})
+
+    def test_since_from_another_directory_does_not_compare_a_file_with_its_namesake(self):
+        """
+        Snapshot made from the parent directory: the keys are
+        project/settings.py and project/prod/settings.py. The development
+        settings are then copied over the production ones, and `--since`
+        runs from project/ on prod/ alone. prod/settings.py was paired
+        with project/settings.py, the content it had just received, and
+        left out of the delta although it had changed.
+        """
+        prod = self.project / "prod"
+        prod.mkdir()
+        (self.project / "settings.py").write_text("MODE = 'dev'\n", encoding="utf-8")
+        (prod / "settings.py").write_text("MODE = 'prod'\n", encoding="utf-8")
+        os.chdir(self.tmp)
+        v1 = self._assemble("v1.md")
+
+        shutil.copy(self.project / "settings.py", prod / "settings.py")
+        os.chdir(self.project)
+        modified, added, _ = self._delta(v1, prod)
+        self.assertEqual((modified, added), ({"project/prod/settings.py"}, set()))
+
+    def test_since_from_another_directory_reports_nothing_when_nothing_changed(self):
+        """
+        The recorded paths are relative to the directory of the first run.
+        Looking for exact matches only must not turn every file into a new
+        one when `--since` runs from elsewhere: that directory is searched
+        for. Checked for a snapshot made from the parent, from the project
+        itself, and from an unrelated directory (keys in `../../`).
+        """
+        api = self.project / "api"
+        api.mkdir()
+        (api / "calc.py").write_text("RATE = 'api'\n", encoding="utf-8")
+        unrelated = self.tmp / "work" / "deep"
+        elsewhere = self.tmp / "elsewhere"
+        unrelated.mkdir(parents=True)
+        elsewhere.mkdir()
+
+        places = (self.tmp, self.project, api, unrelated, elsewhere)
+        for made_from in (self.tmp, self.project, unrelated):
+            os.chdir(made_from)
+            v1 = self._assemble("v1.md")
+            for run_from in places:
+                with self.subTest(made_from=made_from.name, run_from=run_from.name):
+                    os.chdir(run_from)
+                    self.assertEqual(self._delta(v1, self.project), (set(), set(), set()))
+                    delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+                    self.assertIn("No changes detected", delta)
+
+    def test_since_does_not_guess_between_two_possible_directories(self):
+        """
+        The only key is calc.py. From an unrelated directory, both
+        project/ and project/copy/ have a calc.py: nothing says which one
+        the snapshot was made from. Choosing could hide a new file, so no
+        file is paired, and copy/calc.py is in the delta.
+        """
+        self.other.unlink()
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        copy = self.project / "copy"
+        copy.mkdir()
+        shutil.copy(self.calc, copy / "calc.py")
+
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        os.chdir(elsewhere)
+        self.assertEqual(self._delta(v1, copy), (set(), {"project/copy/calc.py"}, {"calc.py"}))
+
+    def test_since_detects_edit_made_while_the_snapshot_was_being_assembled(self):
+        """
+        calc.py is read into the snapshot (RATE = 0.20), then edited
+        before the assembly ends. Hashing when the metadata block is
+        written, at the very end, would record the new content's hash next
+        to the old content, and `--since` would never report the edit.
+        """
+        from code_assembler.core import CodebaseAssembler
+        from code_assembler.delta import get_delta
+
+        process_file = CodebaseAssembler.process_file
+
+        def edited_just_after_being_read(assembler, file_path, depth=0):
+            result = process_file(assembler, file_path, depth)
+            if Path(file_path).name == "calc.py":
+                self.calc.write_text("RATE = 0.55\n", encoding="utf-8")
+            return result
+
+        with patch.object(CodebaseAssembler, "process_file", edited_just_after_being_read):
+            v1 = self._assemble("v1.md")
+        self.assertIn("RATE = 0.20", v1.read_text(encoding="utf-8"))
+
+        modified, _, _ = get_delta(
+            str(v1), {str(self.calc.resolve()), str(self.other.resolve())})
+        self.assertEqual(modified, {str(self.calc.resolve())})
+
+    def test_metadata_hashes_are_computed_on_the_source_bytes(self):
+        """
+        The fingerprint identifies the file on disk, not what was rendered
+        into the snapshot: with `--compress`, the rendered text of a Python
+        file is only its signatures, yet `hashes` must still hold the
+        SHA-256 of the full source, so that a later run without
+        `--compress` agrees on which files changed.
+        """
+        import hashlib
+        from code_assembler.core import assemble_codebase
+
+        self.calc.write_bytes(b"def rate():\r\n    return 0.20\r\n")
+        out = self.tmp / "compressed.md"
+        assemble_codebase(
+            paths=[str(self.project)], extensions=[".py"], output=str(out),
+            compress=True, show_progress=False,
+        )
+        hashes = self._metadata(out)["hashes"]
+        calc_key = next(k for k in hashes if k.endswith("calc.py"))
+        expected = "sha256:" + hashlib.sha256(self.calc.read_bytes()).hexdigest()
+
+        self.assertEqual(hashes[calc_key], expected)
+        self.assertEqual(len(hashes), 2)
+        self.assertEqual(set(hashes), set(self._metadata(out)["files"]))
+
+
+# ---------------------------------------------------------------------------
+# [12] constants — __version__ fallback out of date with pyproject.toml
+# ---------------------------------------------------------------------------
+
+class TestVersionFallback(unittest.TestCase):
+
+    def test_version_fallback_matches_pyproject(self):
+        """
+        Run from a source checkout without `pip install`, there is no
+        package metadata to read, and `__version__` falls back to a string
+        written by hand in constants.py. In 4.7.1 that string still said
+        4.6.1, so snapshots generated from the sources announced
+        `generator_version: "4.6.1"`, even though BUILD_AND_RELEASE.md
+        asked to keep it in sync. The fallback is executed here with the
+        metadata lookup made to fail, and compared with pyproject.toml.
+        """
+        import runpy
+        import tomllib
+        from importlib.metadata import PackageNotFoundError
+
+        root = Path(__file__).resolve().parent.parent
+        with open(root / "pyproject.toml", "rb") as f:
+            expected = tomllib.load(f)["project"]["version"]
+
+        with patch("importlib.metadata.version",
+                   side_effect=PackageNotFoundError("code-assembler-pro")):
+            namespace = runpy.run_path(str(root / "src" / "code_assembler" / "constants.py"))
+
+        self.assertEqual(namespace["__version__"], expected)
+
+
+# ---------------------------------------------------------------------------
+# [13] docs — ROADMAP.md's Shipped table and footer out of date
+# ---------------------------------------------------------------------------
+
+class TestRoadmapFollowsVersion(unittest.TestCase):
+
+    def test_roadmap_footer_and_shipped_follow_pyproject_version(self):
+        """
+        At 4.7.1, ROADMAP.md still ended with "Last updated: August 2026 —
+        v4.6.1", and its Shipped table stopped at v4.6.1: the whole 4.7
+        line (modules, depends_on, siblings, description) was missing,
+        though AGENTS.md names ROADMAP.md as the source of truth on
+        direction. Updating it was a manual release step and it drifted.
+        The footer must name the version in pyproject.toml, and Shipped
+        must have a row for its major.minor (e.g. "v4.7.x" or "v4.7.0").
+        """
+        import re
+        import tomllib
+
+        root = Path(__file__).resolve().parent.parent
+        with open(root / "pyproject.toml", "rb") as f:
+            version = tomllib.load(f)["project"]["version"]
+        major_minor = ".".join(version.split(".")[:2])
+        roadmap = (root / "ROADMAP.md").read_text(encoding="utf-8")
+
+        footer = roadmap.rstrip().splitlines()[-1]
+        self.assertRegex(footer, rf"^\*Last updated: .+ — v{re.escape(version)}\*$")
+
+        shipped = roadmap.split("## ✅ Shipped", 1)[1].split("\n---", 1)[0]
+        self.assertRegex(
+            shipped, rf"(?m)^\| \*\*v{re.escape(major_minor)}\.(x|\d+)\*\* \|",
+            f"ROADMAP.md's Shipped table has no row for v{major_minor}",
+        )
+
+
+# ---------------------------------------------------------------------------
+# [14] docs — references to a Markdown file missing from the repository
+# ---------------------------------------------------------------------------
+
+class TestNoDeadMarkdownReference(unittest.TestCase):
+    """
+    Up to 4.7.1, eleven places sent readers to a spec of the `modules`
+    config that had never been committed: AGENTS.md (twice), docstrings in
+    core.py, config.py, formatters.py and tests/test_modules.py, and two
+    error messages shown to users by config.py. The spec now lives in
+    `docs/MODULES_SPEC.md`, and the error messages explain the rule
+    themselves, since `docs/` is not part of the installed package.
+    """
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    # A repository document, cited by name: capitals by convention
+    # (AGENTS.md, ROADMAP.md, docs/MODULES_SPEC.md), possibly with its
+    # directory. Lower-case names in this code base are snapshots the tool
+    # writes (codebase.md, delta.md), not documents.
+    DOC_REFERENCE = r"(?<![\w.-])((?:[\w-]+/)*[A-Z][A-Z0-9_]*\.md)\b"
+
+    @staticmethod
+    def _prose(source: str) -> str:
+        """Comments and docstrings of a Python file. In tests, string
+        literals are fixtures (a fake changelog path inside a synthetic
+        snapshot), not references."""
+        import ast
+        import io
+        import tokenize
+        parts = [tok.string for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+                 if tok.type == tokenize.COMMENT]
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                doc = ast.get_docstring(node, clean=False)
+                if doc:
+                    parts.append(doc)
+        return "\n".join(parts)
+
+    def _cited_documents(self):
+        """{citation: [files citing it]} over src/ (all text: docstrings,
+        comments and messages), tests/ (prose only), AGENTS.md, README.md."""
+        import re
+        sources = []
+        for path in sorted((self.ROOT / "src").rglob("*")):
+            if path.suffix in (".py", ".j2") and "__pycache__" not in path.parts:
+                sources.append((path, path.read_text(encoding="utf-8")))
+        for path in sorted((self.ROOT / "tests").rglob("*.py")):
+            sources.append((path, self._prose(path.read_text(encoding="utf-8"))))
+        for name in ("AGENTS.md", "README.md"):
+            path = self.ROOT / name
+            sources.append((path, path.read_text(encoding="utf-8")))
+
+        cited = {}
+        for path, text in sources:
+            for ref in re.findall(self.DOC_REFERENCE, text):
+                cited.setdefault(ref, []).append(str(path.relative_to(self.ROOT)))
+        return cited
+
+    def test_no_reference_to_a_missing_markdown_file(self):
+        """
+        Every Markdown document cited in src/, tests/, AGENTS.md or
+        README.md exists at that path from the repository root — a bare
+        name must be at the root, so the spec has to be cited as
+        `docs/MODULES_SPEC.md`.
+        """
+        cited = self._cited_documents()
+        self.assertIn("docs/MODULES_SPEC.md", cited)  # the check does see the case
+        missing = {ref: sorted(set(where)) for ref, where in cited.items()
+                   if not (self.ROOT / ref).is_file()}
+        self.assertEqual(missing, {}, "cited but not in the repository")
+
+    def test_modules_config_errors_explain_the_fix_without_citing_a_file(self):
+        """
+        The two `modules` config errors used to end with "see
+        MODULES_SPEC" and a section number, pointing pip users to a file
+        they don't have. Each now states the rule and how to fix the
+        config, and cites no file.
+        """
+        from code_assembler.config import resolve_module_configs
+
+        cases = [
+            ({"paths": ["./src"], "extensions": [".py"],
+              "modules": {"api": {"paths": ["./api"]}}},
+             ['mutually exclusive', '"modules": {"api": {"paths": ["./api"]}}']),
+            ({"extensions": [".py"], "modules": {"backend/api": {"paths": ["./api"]}}},
+             ['path separator', 'such as "backend_api"', '"paths"']),
+        ]
+        for config, expected in cases:
+            with self.subTest(expected=expected[0]):
+                with self.assertRaises(ValueError) as ctx:
+                    resolve_module_configs(config)
+                message = str(ctx.exception)
+                for fragment in expected:
+                    self.assertIn(fragment, message)
+                self.assertNotIn(".md", message)
+                self.assertNotIn("SPEC", message)
 
 
 if __name__ == "__main__":

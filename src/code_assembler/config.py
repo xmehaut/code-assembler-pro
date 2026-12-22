@@ -134,6 +134,7 @@ class FileEntry:
     depth: int
     size_bytes: int = 0
     line_count: int = 0
+    sha256: Optional[str] = None  # "sha256:<hex>" of the source bytes, files only
 
     @property
     def name(self) -> str:
@@ -181,9 +182,10 @@ class CodebaseStats:
 
 def derive_module_output(root_output: str, module_name: str) -> str:
     """
-    Derive a per-module output filename from the root "output" (MODULES_SPEC.md
-    §4): insert "_{module_name}" before the extension, defaulting to ".md" if
-    the root output has none, and preserving any directory component.
+    Derive a per-module output filename from the root "output"
+    (docs/MODULES_SPEC.md §4): insert "_{module_name}" before the
+    extension, defaulting to ".md" if the root output has none, and
+    preserving any directory component.
 
         "codebase.md"            + "api" -> "codebase_api.md"
         "codebase"                + "api" -> "codebase_api.md"
@@ -197,7 +199,7 @@ def derive_module_output(root_output: str, module_name: str) -> str:
 
 def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
     """
-    Expand a "modules" block (MODULES_SPEC.md §2-4) into one fully-resolved
+    Expand a "modules" block (docs/MODULES_SPEC.md §2-4) into one fully-resolved
     config dict per module, ready to pass as **kwargs to assemble_codebase().
 
     Every static error is raised here, before any module is assembled —
@@ -212,8 +214,10 @@ def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
     """
     if "paths" in config_data:
         raise ValueError(
-            '"paths" and "modules" are mutually exclusive at the config root '
-            '— set "paths" inside each module instead (see MODULES_SPEC.md §2.1)'
+            '"paths" and "modules" are mutually exclusive at the config root: '
+            'with "modules", every module lists its own "paths". Move the root '
+            '"paths" into the modules, for instance '
+            '"modules": {"api": {"paths": ["./api"]}}, and remove it from the root.'
         )
 
     modules = config_data.get("modules")
@@ -236,9 +240,13 @@ def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
         if not isinstance(module_conf, dict):
             raise ValueError(f'Module "{name}" must be a config object')
         if "/" in name or "\\" in name:
+            flat_name = name.replace("/", "_").replace("\\", "_")
             raise ValueError(
                 f'Module name "{name}" must not contain a path separator '
-                '(flat module names only — see MODULES_SPEC.md §4/§8)'
+                '("/" or "\\"): the name becomes part of the output file '
+                'name, and nested modules are not supported. Use a flat name '
+                f'such as "{flat_name}", and put the directory in the '
+                'module\'s "paths".'
             )
         if "paths" not in module_conf:
             raise ValueError(f'Module "{name}" must define its own "paths"')

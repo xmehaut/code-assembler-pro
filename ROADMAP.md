@@ -158,6 +158,7 @@ Real, but small enough to land in any patch release rather than gate one:
 | **v4.5.x** | Code compression (`--compress`), per-language tree-sitter extras, robustness pass |
 | **v4.6.0** | YAML frontmatter (agent-discoverable rebuild instructions), README-context fence fix, docs consolidation |
 | **v4.6.1** | Metadata/truncation false-positive fixes (found by running the tool on itself) |
+| **v4.7.x** | `description`; multi-module assembly (`modules`, `depends_on`, `siblings` with token counts); table-of-contents headers for top-level paths |
 
 ---
 
@@ -169,8 +170,13 @@ result.
 One such run on 4.6.0 surfaced two real bugs that 106 passing tests had not:
 a self-referential metadata match and four false truncation warnings. Both only
 appear when the analysed codebase documents code-assembler's own markers — which
-no synthetic fixture had thought to do. Once `--verify` (1.2) exists, this becomes
-a single command.
+no synthetic fixture had thought to do.
+
+The round trip on `src/` and `tests/` is now automatic: CI runs it on every pull
+request and every push to `main`, on Linux, Windows and macOS, and fails if a
+single byte differs
+(`.github/scripts/check_roundtrip.py`). `--verify` (1.2) will replace that script
+once it exists.
 
 ---
-*Last updated: August 2026 — v4.6.1*
+*Last updated: December 2026 — v4.7.1*

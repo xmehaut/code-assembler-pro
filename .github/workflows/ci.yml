@@ -1,0 +1,76 @@
+name: CI
+
+# Not on pushes to other branches: with a pull request open, every push would
+# run all the jobs twice.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.12", "3.13"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # --locked: fails if uv.lock no longer matches pyproject.toml
+      - name: Install from uv.lock
+        run: uv sync --locked --extra dev --python ${{ matrix.python }}
+
+      # The temporary directory must be on the same drive as the checkout.
+      # On Windows runners it may not be, and code-assembler leaves out of
+      # its manifest any file on another drive than the working directory.
+      - name: Tests
+        run: uv run --no-sync pytest tests/ --junitxml="$REPORT"
+        env:
+          REPORT: ${{ runner.temp }}/pytest.xml
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+
+      - name: Exactly one skipped test
+        run: uv run --no-sync python .github/scripts/check_skipped.py "$REPORT" 1
+        env:
+          REPORT: ${{ runner.temp }}/pytest.xml
+
+      - name: Round trip on this repository's own source
+        run: uv run --no-sync python .github/scripts/check_roundtrip.py
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+
+  changelog:
+    name: Changelog fragments
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # towncrier check compares with origin/main
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install from uv.lock
+        run: uv sync --locked --extra dev --python 3.13
+
+      - name: Fragments can be read
+        run: uv run --no-sync towncrier build --draft --version 0.0.0
+
+      # No user-visible change? Add an `internal` fragment: see AGENTS.md.
+      - name: The pull request adds a fragment
+        if: github.event_name == 'pull_request'
+        run: uv run --no-sync towncrier check --compare-with origin/main

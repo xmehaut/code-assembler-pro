@@ -17,7 +17,7 @@ from .config import AssemblerConfig, FileEntry, CodebaseStats
 from .constants import README_FILENAMES, EMOJI
 from .file_io import read_file_content, read_file_head
 from .formatters import MarkdownFormatter
-from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens
+from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256
 
 
 class CodebaseAssembler:
@@ -94,6 +94,12 @@ class CodebaseAssembler:
             return False
 
         try:
+            # Before reading the content, never after: if the file is edited
+            # while the assembly runs, the recorded hash is then the old
+            # one, and the next --since reports the file. The other way
+            # round, the new hash would sit next to the old content, and
+            # the edit would never be reported.
+            digest = file_sha256(file_path)
             size_bytes = os.path.getsize(file_path)
             size_mb = size_bytes / (1024 * 1024)
             content = ""
@@ -140,7 +146,7 @@ class CodebaseAssembler:
         self.stats.update_largest_file(file_path, size_bytes)
         self.toc_entries.append(FileEntry(
             path=file_path, type='file', depth=depth,
-            size_bytes=size_bytes, line_count=line_count
+            size_bytes=size_bytes, line_count=line_count, sha256=digest
         ))
 
         if self.config.show_progress and not is_truncated:
@@ -192,12 +198,14 @@ class CodebaseAssembler:
         """Assemble the complete codebase into a single Markdown string."""
         delta_summary = ""
         if self.since and os.path.exists(self.since):
-            from .delta import filter_changed_files, get_delta, format_delta_summary
+            from .delta import get_delta, format_delta_summary
             all_files = self._collect_all_files()
-            files_to_assemble, self.deleted_files = filter_changed_files(self.since, all_files)
-            self.since_filter = files_to_assemble
-
+            # One read of the snapshot: get_delta may hash every file, and
+            # warns on stderr when it has to fall back to dates.
             modified, added, deleted = get_delta(self.since, all_files)
+            files_to_assemble = modified | added
+            self.deleted_files = deleted
+            self.since_filter = files_to_assemble
             delta_summary = format_delta_summary(modified, added, deleted)
 
             if self.config.show_progress:
@@ -328,7 +336,7 @@ def _read_frontmatter_int(content: str, field: str) -> int:
 def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
     """
     Batch-assemble every module declared under a "modules" key
-    (MODULES_SPEC.md §2-4, §6-7, §9-10).
+    (docs/MODULES_SPEC.md §2-4, §6-7, §9-10).
 
     Two phases, both required to satisfy §9's batch-consistency guarantee
     ("every module's siblings and generated_at are computed from the same,
@@ -470,7 +478,7 @@ def assemble_from_config(
     Returns the assembled Markdown content (str) for a normal, single-
     output config. Returns a batch summary dict instead — see
     `assemble_modules()` — when the config contains a top-level "modules"
-    key (MODULES_SPEC.md §2). Callers that need to tell the two apart
+    key (docs/MODULES_SPEC.md §2). Callers that need to tell the two apart
     (e.g. the CLI) should check `isinstance(result, dict)`.
 
     Example:

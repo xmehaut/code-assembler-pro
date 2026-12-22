@@ -12,7 +12,9 @@ try:
 
     __version__ = _get_version("code-assembler-pro")
 except Exception:
-    __version__ = "4.6.1"  # Fallback for dev mode without pip install
+    # Fallback for dev mode without pip install. Must equal the version in
+    # pyproject.toml: tests/test_robustness.py fails if the two differ.
+    __version__ = "4.7.1"
 
 # Canonical source repository, used in the frontmatter block (source_repo,
 # agents_doc) so an agent reading a generated snapshot can locate the

@@ -122,6 +122,7 @@ writing to disk.
 ## Quick start
 
 ```bash
+pip install -e ".[dev]"   # pytest, pyyaml and towncrier
 pytest tests/
 ```
 
@@ -148,6 +149,12 @@ file — don't let the two drift again by restating a roadmap decision here.
 
 ## Known pitfalls / rules to follow
 
+**`pyproject.toml` and `uv.lock` change together.** Any change to the
+dependencies (extras included) or to the version in `pyproject.toml` is
+followed by `uv lock`, and `uv.lock` goes in the same commit. The lock
+records the project's own version too, so even a version bump makes it
+stale; CI installs with `uv sync --locked` and fails on a stale lock.
+
 **CLI + `--config`: overrides must be forwarded explicitly — except for a
 `modules` config, where they're rejected outright.**
 The `--config file.json` + additional CLI flags pattern (`--compress`,
@@ -163,7 +170,7 @@ there's no single module a flag like `--compress` should apply to, and
 guessing would be worse than refusing. If you're "fixing" what looks like
 missing forwarding for `--since` or a CLI override inside
 `assemble_modules()`/the `"modules" in config_data` branch, stop — that's
-intentional, not an oversight. See `MODULES_SPEC.md` §11.
+intentional, not an oversight. See `docs/MODULES_SPEC.md` §11.
 
 **`re.sub()` with a computed string replacement: pass a function, not the
 string.** `assemble_modules()`'s frontmatter-patching phase regenerates a
@@ -259,6 +266,38 @@ Encoding: always use explicit `encoding='utf-8'` on file operations, with no
 exceptions. This is already systematic in the existing code — keep it that
 way.
 
+## Changelog fragments
+
+Don't edit `CHANGELOG.md` by hand. Since 4.8.0 it is assembled at release
+time by [towncrier](https://towncrier.readthedocs.io/) from fragments in
+`changelog.d/`. Any change a user can see (a fix, a new option, a changed
+default, a corrected doc) adds its fragment **in the same commit**:
+
+```bash
+towncrier create +since-same-minute.fixed.md --content "Text of the bullet."
+towncrier create 123.fixed.md --content "..."   # when there is a GitHub issue
+```
+
+- Name: the GitHub issue number if there is one, otherwise an orphan
+  `+<slug>`. Never an internal audit ID (`AUD-NNN`): that goes in the
+  commit message, and `towncrier` rejects a non-numeric issue name.
+- Type: `added`, `changed`, `fixed`, `docs`, or `limitations` (rendered as
+  *Known limitations*), in the sense of the existing CHANGELOG sections.
+- Text: one CHANGELOG bullet in prose, without the leading `- `, wrapped
+  at about 72 columns like the entries above it.
+
+A change with no effect for users (CI, tests, refactoring) uses the
+`internal` type. It satisfies the `towncrier check` run on pull requests
+and is never rendered in `CHANGELOG.md`:
+
+```bash
+towncrier create +ci-matrix.internal.md --content "CI: add macOS to the matrix."
+```
+
+`towncrier build` is a release step (`BUILD_AND_RELEASE.md`): it deletes
+the fragments. To see what the next entry will look like, use
+`towncrier build --draft --version 0.0.0`.
+
 ## Known limitations — do not oversell
 
 - Compression on complex Python patterns (nested decorators, dataclasses,
@@ -274,5 +313,5 @@ way.
   pragmatic choice over refactoring `assemble_codebase()` into separate
   "compute" and "write" steps. No user-visible difference today, but don't
   assume the write happens exactly once if you're reasoning about I/O
-  ordering or file-system side effects in this path. See `MODULES_SPEC.md`
-  §9's implementation note.
+  ordering or file-system side effects in this path. See
+  `docs/MODULES_SPEC.md` §9's implementation note.

@@ -7,6 +7,7 @@ string formatting, clipboard operations, and other common tasks.
 
 import re
 import fnmatch
+import hashlib
 import subprocess
 import platform
 from pathlib import Path, PurePosixPath
@@ -27,6 +28,18 @@ def normalize_path(path: str) -> str:
     if not path:
         return ""
     return str(PurePosixPath(path)).replace("\\", "/").lower().rstrip("/")
+
+
+def file_sha256(path: str) -> str:
+    """
+    Content fingerprint of a file, as recorded under `hashes` in the
+    metadata block and compared by `--since`: "sha256:<hex>" of the file's
+    raw bytes on disk. Never computed on the rendered text, which may be
+    decoded, truncated or compressed — the fingerprint identifies the
+    source file itself, so two runs with different options agree on it.
+    """
+    with open(path, 'rb') as f:
+        return "sha256:" + hashlib.file_digest(f, "sha256").hexdigest()
 
 
 def slugify_path(path: str) -> str:
