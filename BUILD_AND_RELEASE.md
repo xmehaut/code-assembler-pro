@@ -111,6 +111,11 @@ pip-installed and `importlib.metadata` has nothing to read) — keep it in
 sync so it doesn't silently drift from `pyproject.toml`. The test suite
 fails if the two differ (`test_version_fallback_matches_pyproject`).
 
+Same for `ROADMAP.md`: its last line names the version being released,
+and its *Shipped* table has a row for the version's `X.Y`. The test suite
+fails until both are updated
+(`test_roadmap_footer_and_shipped_follow_pyproject_version`).
+
 Verify that `code-assembler --version` returns the correct version.
 
 ### Build the CHANGELOG

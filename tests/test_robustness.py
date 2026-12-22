@@ -17,6 +17,7 @@ Bugs covered:
     [10] interactive — use_default_excludes double-application
     [11] delta       — --since misses an edit made within the same minute
     [12] constants   — __version__ fallback out of date with pyproject.toml
+    [13] docs        — ROADMAP.md's Shipped table and footer out of date
 """
 
 import argparse
@@ -814,6 +815,41 @@ class TestVersionFallback(unittest.TestCase):
             namespace = runpy.run_path(str(root / "src" / "code_assembler" / "constants.py"))
 
         self.assertEqual(namespace["__version__"], expected)
+
+
+# ---------------------------------------------------------------------------
+# [13] docs — ROADMAP.md's Shipped table and footer out of date
+# ---------------------------------------------------------------------------
+
+class TestRoadmapFollowsVersion(unittest.TestCase):
+
+    def test_roadmap_footer_and_shipped_follow_pyproject_version(self):
+        """
+        At 4.7.1, ROADMAP.md still ended with "Last updated: August 2026 —
+        v4.6.1", and its Shipped table stopped at v4.6.1: the whole 4.7
+        line (modules, depends_on, siblings, description) was missing,
+        though AGENTS.md names ROADMAP.md as the source of truth on
+        direction. Updating it was a manual release step and it drifted.
+        The footer must name the version in pyproject.toml, and Shipped
+        must have a row for its major.minor (e.g. "v4.7.x" or "v4.7.0").
+        """
+        import re
+        import tomllib
+
+        root = Path(__file__).resolve().parent.parent
+        with open(root / "pyproject.toml", "rb") as f:
+            version = tomllib.load(f)["project"]["version"]
+        major_minor = ".".join(version.split(".")[:2])
+        roadmap = (root / "ROADMAP.md").read_text(encoding="utf-8")
+
+        footer = roadmap.rstrip().splitlines()[-1]
+        self.assertRegex(footer, rf"^\*Last updated: .+ — v{re.escape(version)}\*$")
+
+        shipped = roadmap.split("## ✅ Shipped", 1)[1].split("\n---", 1)[0]
+        self.assertRegex(
+            shipped, rf"(?m)^\| \*\*v{re.escape(major_minor)}\.(x|\d+)\*\* \|",
+            f"ROADMAP.md's Shipped table has no row for v{major_minor}",
+        )
 
 
 if __name__ == "__main__":

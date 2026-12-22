@@ -158,6 +158,7 @@ Real, but small enough to land in any patch release rather than gate one:
 | **v4.5.x** | Code compression (`--compress`), per-language tree-sitter extras, robustness pass |
 | **v4.6.0** | YAML frontmatter (agent-discoverable rebuild instructions), README-context fence fix, docs consolidation |
 | **v4.6.1** | Metadata/truncation false-positive fixes (found by running the tool on itself) |
+| **v4.7.x** | `description`; multi-module assembly (`modules`, `depends_on`, `siblings` with token counts); table-of-contents headers for top-level paths |
 
 ---
 
@@ -173,4 +174,4 @@ no synthetic fixture had thought to do. Once `--verify` (1.2) exists, this becom
 a single command.
 
 ---
-*Last updated: August 2026 — v4.6.1*
+*Last updated: December 2026 — v4.7.1*
