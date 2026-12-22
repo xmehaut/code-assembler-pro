@@ -170,7 +170,7 @@ there's no single module a flag like `--compress` should apply to, and
 guessing would be worse than refusing. If you're "fixing" what looks like
 missing forwarding for `--since` or a CLI override inside
 `assemble_modules()`/the `"modules" in config_data` branch, stop — that's
-intentional, not an oversight. See `MODULES_SPEC.md` §11.
+intentional, not an oversight. See `docs/MODULES_SPEC.md` §11.
 
 **`re.sub()` with a computed string replacement: pass a function, not the
 string.** `assemble_modules()`'s frontmatter-patching phase regenerates a
@@ -313,5 +313,5 @@ the fragments. To see what the next entry will look like, use
   pragmatic choice over refactoring `assemble_codebase()` into separate
   "compute" and "write" steps. No user-visible difference today, but don't
   assume the write happens exactly once if you're reasoning about I/O
-  ordering or file-system side effects in this path. See `MODULES_SPEC.md`
-  §9's implementation note.
+  ordering or file-system side effects in this path. See
+  `docs/MODULES_SPEC.md` §9's implementation note.

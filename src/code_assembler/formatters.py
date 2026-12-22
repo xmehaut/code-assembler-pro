@@ -208,7 +208,7 @@ class MarkdownFormatter:
         the delta substitution has already run on the header alone.
 
         Takes raw `total_files` / `estimated_tokens` ints rather than a
-        `CodebaseStats` instance: MODULES_SPEC.md §9 regenerates a
+        `CodebaseStats` instance: docs/MODULES_SPEC.md §9 regenerates a
         module's frontmatter a second time, once every module in a batch
         is known, to fill in `siblings` — at that point there is no live
         `CodebaseStats` object around any more, only the numbers already

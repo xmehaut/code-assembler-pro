@@ -330,7 +330,7 @@ def _read_frontmatter_int(content: str, field: str) -> int:
 def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
     """
     Batch-assemble every module declared under a "modules" key
-    (MODULES_SPEC.md §2-4, §6-7, §9-10).
+    (docs/MODULES_SPEC.md §2-4, §6-7, §9-10).
 
     Two phases, both required to satisfy §9's batch-consistency guarantee
     ("every module's siblings and generated_at are computed from the same,
@@ -472,7 +472,7 @@ def assemble_from_config(
     Returns the assembled Markdown content (str) for a normal, single-
     output config. Returns a batch summary dict instead — see
     `assemble_modules()` — when the config contains a top-level "modules"
-    key (MODULES_SPEC.md §2). Callers that need to tell the two apart
+    key (docs/MODULES_SPEC.md §2). Callers that need to tell the two apart
     (e.g. the CLI) should check `isinstance(result, dict)`.
 
     Example:

@@ -18,6 +18,7 @@ Bugs covered:
     [11] delta       — --since misses an edit made within the same minute
     [12] constants   — __version__ fallback out of date with pyproject.toml
     [13] docs        — ROADMAP.md's Shipped table and footer out of date
+    [14] docs        — references to a Markdown file missing from the repository
 """
 
 import argparse
@@ -850,6 +851,105 @@ class TestRoadmapFollowsVersion(unittest.TestCase):
             shipped, rf"(?m)^\| \*\*v{re.escape(major_minor)}\.(x|\d+)\*\* \|",
             f"ROADMAP.md's Shipped table has no row for v{major_minor}",
         )
+
+
+# ---------------------------------------------------------------------------
+# [14] docs — references to a Markdown file missing from the repository
+# ---------------------------------------------------------------------------
+
+class TestNoDeadMarkdownReference(unittest.TestCase):
+    """
+    Up to 4.7.1, eleven places sent readers to a spec of the `modules`
+    config that had never been committed: AGENTS.md (twice), docstrings in
+    core.py, config.py, formatters.py and tests/test_modules.py, and two
+    error messages shown to users by config.py. The spec now lives in
+    `docs/MODULES_SPEC.md`, and the error messages explain the rule
+    themselves, since `docs/` is not part of the installed package.
+    """
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    # A repository document, cited by name: capitals by convention
+    # (AGENTS.md, ROADMAP.md, docs/MODULES_SPEC.md), possibly with its
+    # directory. Lower-case names in this code base are snapshots the tool
+    # writes (codebase.md, delta.md), not documents.
+    DOC_REFERENCE = r"(?<![\w.-])((?:[\w-]+/)*[A-Z][A-Z0-9_]*\.md)\b"
+
+    @staticmethod
+    def _prose(source: str) -> str:
+        """Comments and docstrings of a Python file. In tests, string
+        literals are fixtures (a fake changelog path inside a synthetic
+        snapshot), not references."""
+        import ast
+        import io
+        import tokenize
+        parts = [tok.string for tok in tokenize.generate_tokens(io.StringIO(source).readline)
+                 if tok.type == tokenize.COMMENT]
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                doc = ast.get_docstring(node, clean=False)
+                if doc:
+                    parts.append(doc)
+        return "\n".join(parts)
+
+    def _cited_documents(self):
+        """{citation: [files citing it]} over src/ (all text: docstrings,
+        comments and messages), tests/ (prose only), AGENTS.md, README.md."""
+        import re
+        sources = []
+        for path in sorted((self.ROOT / "src").rglob("*")):
+            if path.suffix in (".py", ".j2") and "__pycache__" not in path.parts:
+                sources.append((path, path.read_text(encoding="utf-8")))
+        for path in sorted((self.ROOT / "tests").rglob("*.py")):
+            sources.append((path, self._prose(path.read_text(encoding="utf-8"))))
+        for name in ("AGENTS.md", "README.md"):
+            path = self.ROOT / name
+            sources.append((path, path.read_text(encoding="utf-8")))
+
+        cited = {}
+        for path, text in sources:
+            for ref in re.findall(self.DOC_REFERENCE, text):
+                cited.setdefault(ref, []).append(str(path.relative_to(self.ROOT)))
+        return cited
+
+    def test_no_reference_to_a_missing_markdown_file(self):
+        """
+        Every Markdown document cited in src/, tests/, AGENTS.md or
+        README.md exists at that path from the repository root — a bare
+        name must be at the root, so the spec has to be cited as
+        `docs/MODULES_SPEC.md`.
+        """
+        cited = self._cited_documents()
+        self.assertIn("docs/MODULES_SPEC.md", cited)  # the check does see the case
+        missing = {ref: sorted(set(where)) for ref, where in cited.items()
+                   if not (self.ROOT / ref).is_file()}
+        self.assertEqual(missing, {}, "cited but not in the repository")
+
+    def test_modules_config_errors_explain_the_fix_without_citing_a_file(self):
+        """
+        The two `modules` config errors used to end with "see
+        MODULES_SPEC" and a section number, pointing pip users to a file
+        they don't have. Each now states the rule and how to fix the
+        config, and cites no file.
+        """
+        from code_assembler.config import resolve_module_configs
+
+        cases = [
+            ({"paths": ["./src"], "extensions": [".py"],
+              "modules": {"api": {"paths": ["./api"]}}},
+             ['mutually exclusive', '"modules": {"api": {"paths": ["./api"]}}']),
+            ({"extensions": [".py"], "modules": {"backend/api": {"paths": ["./api"]}}},
+             ['path separator', 'such as "backend_api"', '"paths"']),
+        ]
+        for config, expected in cases:
+            with self.subTest(expected=expected[0]):
+                with self.assertRaises(ValueError) as ctx:
+                    resolve_module_configs(config)
+                message = str(ctx.exception)
+                for fragment in expected:
+                    self.assertIn(fragment, message)
+                self.assertNotIn(".md", message)
+                self.assertNotIn("SPEC", message)
 
 
 if __name__ == "__main__":

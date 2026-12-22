@@ -1,6 +1,6 @@
 """
 Tests for multi-module assembly: `modules`, inheritance/override rules,
-and output naming (MODULES_SPEC.md §2-4, §9-11). `depends_on` and
+and output naming (docs/MODULES_SPEC.md §2-4, §9-11). `depends_on` and
 `siblings` are a separate step, not covered here.
 """
 import json

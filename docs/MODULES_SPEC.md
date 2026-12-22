@@ -1,0 +1,136 @@
+# Multi-module assembly (`modules`): specification
+
+> **Reconstructed in December 2026.** The original document was never committed and is lost. This version was rebuilt
+> from the v4.7.1 code (`55ec53a`), its tests, `AGENTS.md`, `README.md` and the 4.7.0 changelog entry. Section numbers
+> match the existing references in the code and tests. Titles and wording are new, and so is anything the sources do
+> not state. §13 lists where v4.7.1 behaves in a way this document does not endorse.
+
+## 1. Purpose
+
+Assemble the sub-projects of a monorepo in one pass, with one complete, independent snapshot per sub-project. Each
+snapshot says which others exist, so that an agent can choose what to open next without opening it first.
+
+## 2. Configuration
+
+`modules` is a root-level key of the JSON config. There is no CLI flag: it describes a structure, not a one-shot
+command. Its value is a non-empty object of `{name: module config}`.
+
+```json
+{
+  "extensions": [".py"],
+  "output": "codebase.md",
+  "modules": {
+    "shared":   { "paths": ["./libs/core", "./libs/utils"] },
+    "api":      { "paths": ["./api"], "depends_on": ["shared"],
+                  "description": "REST API" },
+    "frontend": { "paths": ["./frontend"], "extensions": [".ts", ".tsx"] }
+  }
+}
+```
+
+When the key is present, `assemble_from_config()` returns the batch summary (§10), a `dict`, instead of the Markdown
+text. `assemble_modules()` takes the same config as a `dict` and returns the same summary.
+
+### 2.1 `paths` belongs to the modules
+
+- `paths` at the root together with `modules` is an error: the two are mutually exclusive.
+- Every module must define its own `paths`.
+
+## 3. Inheritance
+
+Every root key is each module's default, except `modules`, `paths`, `output` and `depends_on`. A key set in a module
+**replaces** the root value entirely. Nothing is merged, lists included: a module that needs the root's
+`exclude_patterns` plus its own must repeat them. One rule for every key.
+
+`extensions` must be set at the root or in the module. A module without any is an error.
+
+## 4. Output files
+
+A module's own `output` is used as is. Otherwise the name is derived from the root `output` (default `codebase.md`):
+`_<module name>` is inserted before the extension, `.md` is added if there is none, and the directory is kept.
+
+| Root `output` | Module | File |
+|---|---|---|
+| `codebase.md` | `api` | `codebase_api.md` |
+| `codebase` | `api` | `codebase_api.md` |
+| `snapshots/codebase.md` | `api` | `snapshots/codebase_api.md` |
+
+A module name must not contain `/` or `\`, because it becomes part of a file name.
+
+## 5. `description`
+
+Optional free text, also available outside `modules`. It is written to the frontmatter as an escaped YAML string and
+left out when not set. In a batch it follows §3: a root `description` applies to every module that has none.
+
+## 6. `depends_on`
+
+A list of names of other modules in the same block. It is declarative: it is copied to the frontmatter, and no import
+is analysed.
+
+- An unknown name, or a module naming itself, is a configuration error. The order of declaration does not matter.
+- Cycles between different modules are accepted.
+- It is not inherited: a root `depends_on` would also apply to the module it names. A root one is ignored.
+
+## 7. Frontmatter of a batch
+
+Each file gets the usual frontmatter plus three fields, which are absent outside a batch:
+
+| Field | Content |
+|---|---|
+| `module` | the module's name |
+| `depends_on` | its list, `[]` if none |
+| `siblings` | every other module that was assembled, `[]` if none |
+
+A `siblings` entry has `module`, `file` (file name without directory), `description` (`""` if none) and `tokens`.
+A module that failed is not a sibling, but may still be named in another's `depends_on`.
+
+## 8. Out of scope
+
+- Nested modules, or names that contain a path.
+- Dependencies deduced from imports.
+- Merging root and module values.
+
+## 9. Batch consistency
+
+All files of a batch share one `generated_at`, and every `siblings` list is computed from the same complete batch.
+
+**Implementation note.** This takes two phases. Phase 1 assembles and writes each module with an ordinary
+frontmatter. Phase 2, once every module has been attempted, rewrites only the frontmatter of each successful file.
+Each file is therefore written twice. The body is not changed by phase 2.
+
+## 10. Errors
+
+**Configuration errors** (§2, §3, §4, §6) raise `ValueError` before any file is written.
+
+**Runtime failures** (missing path, permission error) concern one module. It is reported and the others are still
+assembled. In a batch, a path that does not exist is a failure, whereas `assemble_codebase()` alone accepts it.
+
+```python
+{"succeeded": {"api": "codebase_api.md"}, "failed": {"ghost": "path(s) not found: ./ghost"}}
+```
+
+## 11. What a `modules` config refuses
+
+- `--since`: there is no single snapshot to compare N outputs with.
+- CLI overrides (`--compress`, `--description`): there is no single module to apply them to. Set the key in the JSON.
+- `--clip`: there is no single text to copy.
+
+They are refused with a message, never guessed at. `--rebuild` works on each output file, as on any snapshot.
+
+## 12. Backward compatibility
+
+A run without `modules` and without `description` has the same frontmatter fields as before 4.7.0.
+
+## 13. Known gaps in v4.7.1
+
+Observed by running v4.7.1. Remove each line when it is settled.
+
+1. Two modules with the same `output`: both are reported as succeeded, and the second overwrites the first.
+2. Module names are not quoted in the frontmatter: `a: x` gives invalid YAML, `yes` is read as a boolean and `123` as
+   a number.
+3. `output_file`, accepted at the root as an alias of `output`, is not converted inside a module: the file is
+   written, but the module is reported as failed.
+4. An unknown key is only reported when its module is assembled, as a runtime failure, although it is known from the
+   config.
+5. The command exits with code 0 even when modules failed.
+6. `--clip` is refused only after the files have been written.
