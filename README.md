@@ -3,7 +3,7 @@
 > **Turn your codebase into structured, LLM-ready context—and rebuild it from AI suggestions.**
 
 ![Version](https://img.shields.io/badge/version-4.7.1-blue)
-![Python](https://img.shields.io/badge/python-3.9%2B-blue)
+![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **Code Assembler Pro** is a high-grade engineering utility designed to bridge the gap between your source code and Large Language Models (Claude, GPT-4o, Gemini, DeepSeek).

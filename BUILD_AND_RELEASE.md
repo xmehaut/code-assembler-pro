@@ -17,7 +17,8 @@ instead.
 pip install build twine
 ```
 
-The development tools (`pytest`, `pyyaml`, `towncrier`) come with the
+plus [uv](https://docs.astral.sh/uv/), to keep `uv.lock` in step with
+`pyproject.toml`. The development tools (`pytest`, `pyyaml`, `towncrier`) come with the
 package's `dev` extra, installed in Step 1.
 
 Required accounts:
@@ -93,6 +94,16 @@ In `pyproject.toml`:
 [project]
 version = "X.Y.Z"
 ```
+
+Right after, refresh the lock file and commit it with `pyproject.toml`:
+
+```bash
+uv lock
+```
+
+`uv.lock` records the project's own version as well as its dependencies.
+Without this step it is stale, `uv lock --check` fails, and so does any
+install made with `uv sync --locked` — which is how CI installs.
 
 Also check `src/code_assembler/constants.py`'s `__version__` fallback
 string (used only in dev mode, when the package isn't properly
@@ -232,7 +243,7 @@ git push origin main --tags
 [ ] 1. pip install -e ".[dev]"
 [ ] 2. pytest tests/ -v                 → all pass, 1 expected skip
 [ ] 3. Update version in pyproject.toml (and constants.py's fallback) to X.Y.Z,
-       then towncrier build --version X.Y.Z --yes
+       then uv lock, then towncrier build --version X.Y.Z --yes
 [ ] 4. python -m build                  → .whl + .tar.gz in dist/
 [ ] 5. Verify j2 templates inside the .whl (especially if one was just added)
 [ ] 6. twine upload --repository testpypi dist/*X.Y.Z*

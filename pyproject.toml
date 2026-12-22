@@ -3,7 +3,7 @@ name = "code-assembler-pro"
 version = "4.7.1"
 description = "Consolidate your codebase into structured Markdown context for LLMs (Claude, GPT, Gemini)."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 
 license = {text = "MIT"}
 
@@ -14,10 +14,8 @@ keywords = ["llm", "context", "codebase", "markdown", "ai-engineering", "prompt-
 
 classifiers = [
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Topic :: Software Development :: Documentation",

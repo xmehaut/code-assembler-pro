@@ -149,6 +149,12 @@ file — don't let the two drift again by restating a roadmap decision here.
 
 ## Known pitfalls / rules to follow
 
+**`pyproject.toml` and `uv.lock` change together.** Any change to the
+dependencies (extras included) or to the version in `pyproject.toml` is
+followed by `uv lock`, and `uv.lock` goes in the same commit. The lock
+records the project's own version too, so even a version bump makes it
+stale; CI installs with `uv sync --locked` and fails on a stale lock.
+
 **CLI + `--config`: overrides must be forwarded explicitly — except for a
 `modules` config, where they're rejected outright.**
 The `--config file.json` + additional CLI flags pattern (`--compress`,
