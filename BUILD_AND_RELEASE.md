@@ -14,8 +14,11 @@ instead.
 ## Prerequisites
 
 ```bash
-pip install build twine pytest
+pip install build twine
 ```
+
+The development tools (`pytest`, `pyyaml`, `towncrier`) come with the
+package's `dev` extra, installed in Step 1.
 
 Required accounts:
 - [PyPI](https://pypi.org/manage/account/) — Production publication
@@ -37,10 +40,11 @@ Configuration file `~/.pypirc` (Windows: `C:\Users\<user>\.pypirc`):
 ## Step 1 — Development Installation
 
 ```bash
-pip install -e .
+pip install -e ".[dev]"
 ```
 
 Installs the package in **editable** mode: changes made to the source code in `src/` are immediately active without reinstallation.
+The `dev` extra adds the test suite's dependencies and `towncrier`.
 
 **To test compression with non-Python languages:**
 ```bash
@@ -96,6 +100,22 @@ pip-installed and `importlib.metadata` has nothing to read) — keep it in
 sync so it doesn't silently drift from `pyproject.toml`.
 
 Verify that `code-assembler --version` returns the correct version.
+
+### Build the CHANGELOG
+
+`CHANGELOG.md` is not edited by hand: each user-visible change brought its
+own fragment in `changelog.d/` (see `AGENTS.md`). Assemble them into the
+release's entry, passing the version you just wrote in `pyproject.toml`:
+
+```bash
+towncrier build --version X.Y.Z --yes
+```
+
+The version is always passed explicitly — towncrier is deliberately not
+configured to read `__version__`, whose fallback is maintained by hand.
+`--yes` deletes the fragments it used: that deletion, the new
+`CHANGELOG.md` entry and the version bump all go into the release commit
+(Step 7). Preview first with `towncrier build --draft --version X.Y.Z`.
 
 ---
 
@@ -209,9 +229,10 @@ git push origin main --tags
 ## Quick Checklist
 
 ```
-[ ] 1. pip install -e .
+[ ] 1. pip install -e ".[dev]"
 [ ] 2. pytest tests/ -v                 → all pass, 1 expected skip
-[ ] 3. Update version in pyproject.toml (and constants.py's fallback) to X.Y.Z
+[ ] 3. Update version in pyproject.toml (and constants.py's fallback) to X.Y.Z,
+       then towncrier build --version X.Y.Z --yes
 [ ] 4. python -m build                  → .whl + .tar.gz in dist/
 [ ] 5. Verify j2 templates inside the .whl (especially if one was just added)
 [ ] 6. twine upload --repository testpypi dist/*X.Y.Z*
@@ -236,7 +257,7 @@ synthetic test fixture in the suite missed both. See `ROADMAP.md`'s
 | Issue | Solution |
 |-------|----------|
 | `403 Forbidden` on twine | Check the token in `.pypirc` (TestPyPI token ≠ PyPI token) |
-| `code-assembler` not found | Run `pip install -e .` to register the entry point |
+| `code-assembler` not found | Run `pip install -e ".[dev]"` to register the entry point |
 | Missing templates in .whl | Check `package-data` configuration in `pyproject.toml` |
 | Rebuild fails on paths | Ensure you are testing with a file containing the Metadata Block |
 | Clipboard fails on Linux | Install `xclip` or `xsel` (`sudo apt install xclip`) |

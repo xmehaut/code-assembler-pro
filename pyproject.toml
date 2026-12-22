@@ -88,6 +88,15 @@ compress-all = [
     "tree-sitter-scala",
 ]
 
+# Development tools — not needed to use the package.
+# pytest runs the suite, pyyaml is imported by tests/test_modules.py to parse
+# the frontmatter, towncrier assembles CHANGELOG.md from changelog.d/.
+dev = [
+    "pytest",
+    "pyyaml",
+    "towncrier",
+]
+
 [project.urls]
 Homepage = "https://github.com/xmehaut/code-assembler-pro"
 Documentation = "https://github.com/xmehaut/code-assembler-pro#readme"
@@ -111,3 +120,54 @@ code_assembler = ["templates/*.j2", "templates/components/*.j2"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = "test_*.py"
+
+# ---------------------------------------------------------------------------
+# CHANGELOG.md — built by towncrier from the fragments in changelog.d/
+#
+# No `package` key on purpose: with it, towncrier would read the version from
+# `code_assembler.__version__`, whose dev-mode fallback is hand-maintained.
+# The version is always passed explicitly, read from [project] above:
+#     towncrier build --version X.Y.Z --yes
+# ---------------------------------------------------------------------------
+[tool.towncrier]
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+template = "changelog.d/_template.md"
+title_format = "## [{version}] - {project_date}"
+issue_format = "[#{issue}](https://github.com/xmehaut/code-assembler-pro/issues/{issue})"
+# A fragment is named after its GitHub issue number (`123.fixed.md`), or is
+# an orphan (`+short-slug.fixed.md`) — never after an internal audit ID.
+issue_pattern = "\\d+"
+wrap = false
+
+[[tool.towncrier.type]]
+directory = "added"
+name = "Added"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "changed"
+name = "Changed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "fixed"
+name = "Fixed"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "docs"
+name = "Docs"
+showcontent = true
+
+[[tool.towncrier.type]]
+directory = "limitations"
+name = "Known limitations"
+showcontent = true
+
+# For a change with no effect for users (CI, tests, refactoring). It satisfies
+# `towncrier check`, and the template leaves it out of CHANGELOG.md.
+[[tool.towncrier.type]]
+directory = "internal"
+name = "Internal"
+showcontent = false

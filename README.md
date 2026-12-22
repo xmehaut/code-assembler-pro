@@ -71,7 +71,7 @@ pip install "code-assembler-pro[compress-all]"
 ```bash
 git clone https://github.com/xmehaut/code-assembler-pro.git
 cd code-assembler-pro
-pip install -e .
+pip install -e ".[dev]"   # adds pytest, pyyaml and towncrier
 ```
 
 ---

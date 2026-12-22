@@ -122,6 +122,7 @@ writing to disk.
 ## Quick start
 
 ```bash
+pip install -e ".[dev]"   # pytest, pyyaml and towncrier
 pytest tests/
 ```
 
@@ -258,6 +259,38 @@ checks.
 Encoding: always use explicit `encoding='utf-8'` on file operations, with no
 exceptions. This is already systematic in the existing code — keep it that
 way.
+
+## Changelog fragments
+
+Don't edit `CHANGELOG.md` by hand. Since 4.8.0 it is assembled at release
+time by [towncrier](https://towncrier.readthedocs.io/) from fragments in
+`changelog.d/`. Any change a user can see (a fix, a new option, a changed
+default, a corrected doc) adds its fragment **in the same commit**:
+
+```bash
+towncrier create +since-same-minute.fixed.md --content "Text of the bullet."
+towncrier create 123.fixed.md --content "..."   # when there is a GitHub issue
+```
+
+- Name: the GitHub issue number if there is one, otherwise an orphan
+  `+<slug>`. Never an internal audit ID (`AUD-NNN`): that goes in the
+  commit message, and `towncrier` rejects a non-numeric issue name.
+- Type: `added`, `changed`, `fixed`, `docs`, or `limitations` (rendered as
+  *Known limitations*), in the sense of the existing CHANGELOG sections.
+- Text: one CHANGELOG bullet in prose, without the leading `- `, wrapped
+  at about 72 columns like the entries above it.
+
+A change with no effect for users (CI, tests, refactoring) uses the
+`internal` type. It satisfies the `towncrier check` run on pull requests
+and is never rendered in `CHANGELOG.md`:
+
+```bash
+towncrier create +ci-matrix.internal.md --content "CI: add macOS to the matrix."
+```
+
+`towncrier build` is a release step (`BUILD_AND_RELEASE.md`): it deletes
+the fragments. To see what the next entry will look like, use
+`towncrier build --draft --version 0.0.0`.
 
 ## Known limitations — do not oversell
 
