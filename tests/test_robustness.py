@@ -761,6 +761,87 @@ class TestSinceSameMinute(unittest.TestCase):
                 self.assertIn("generated_at", err.getvalue())
                 self.assertIn("every file", err.getvalue())
 
+    def _run_in(self, cwd: Path):
+        previous = os.getcwd()
+        self.addCleanup(os.chdir, previous)
+        os.chdir(cwd)
+
+    def test_since_does_not_confuse_files_sharing_a_name(self):
+        """
+        Files were paired with snapshot keys by comparing path endings,
+        first hit wins: `project/config.py` was paired with
+        `project/api/config.py`, reported as modified against the wrong
+        file, and `project/config.py` was listed as deleted, with nothing
+        changed at all. Checked from the directory of the first run, and
+        from another one, where the recorded keys don't apply as is.
+        """
+        from code_assembler.delta import get_delta
+
+        for sub in ("api", "db"):
+            (self.project / sub).mkdir()
+            (self.project / sub / "config.py").write_text(f"NAME = '{sub}'\n", encoding="utf-8")
+        root_config = self.project / "config.py"
+        root_config.write_text("NAME = 'root'\n", encoding="utf-8")
+        files = {str(p.resolve()) for p in self.project.rglob("*.py")}
+        elsewhere = self.tmp / "elsewhere" / "deeper"
+        elsewhere.mkdir(parents=True)
+
+        self._run_in(self.tmp)
+        v1 = self._assemble("v1.md")
+        for cwd in (self.tmp, self.project, elsewhere):
+            with self.subTest(cwd=cwd.name):
+                os.chdir(cwd)
+                root_config.write_text("NAME = 'root'\n", encoding="utf-8")
+                self.assertEqual(get_delta(str(v1), files), (set(), set(), set()))
+                root_config.write_text("NAME = 'edited'\n", encoding="utf-8")
+                self.assertEqual(
+                    get_delta(str(v1), files), ({str(root_config.resolve())}, set(), set()))
+
+    def test_since_reports_a_new_file_identical_to_a_known_one(self):
+        """
+        A new empty `pkg/__init__.py` was paired, by its ending, with the
+        `__init__.py` already in the snapshot. Same name, same (empty)
+        content, so same hash: the new file would be left out of the
+        delta. It must be reported as added.
+        """
+        from code_assembler.delta import get_delta
+
+        self._run_in(self.project)
+        (self.project / "__init__.py").write_text("", encoding="utf-8")
+        v1 = self._assemble("v1.md")
+        new_file = self.project / "pkg" / "__init__.py"
+        new_file.parent.mkdir()
+        new_file.write_text("", encoding="utf-8")
+
+        files = {str(p.resolve()) for p in self.project.rglob("*.py")}
+        self.assertEqual(get_delta(str(v1), files), (set(), {str(new_file.resolve())}, set()))
+
+    def test_since_detects_edit_made_while_the_snapshot_was_being_assembled(self):
+        """
+        calc.py is read into the snapshot (RATE = 0.20), then edited
+        before the assembly ends. Hashing when the metadata block is
+        written, at the very end, would record the new content's hash next
+        to the old content, and `--since` would never report the edit.
+        """
+        from code_assembler.core import CodebaseAssembler
+        from code_assembler.delta import get_delta
+
+        process_file = CodebaseAssembler.process_file
+
+        def edited_just_after_being_read(assembler, file_path, depth=0):
+            result = process_file(assembler, file_path, depth)
+            if Path(file_path).name == "calc.py":
+                self.calc.write_text("RATE = 0.55\n", encoding="utf-8")
+            return result
+
+        with patch.object(CodebaseAssembler, "process_file", edited_just_after_being_read):
+            v1 = self._assemble("v1.md")
+        self.assertIn("RATE = 0.20", v1.read_text(encoding="utf-8"))
+
+        modified, _, _ = get_delta(
+            str(v1), {str(self.calc.resolve()), str(self.other.resolve())})
+        self.assertEqual(modified, {str(self.calc.resolve())})
+
     def test_metadata_hashes_are_computed_on_the_source_bytes(self):
         """
         The fingerprint identifies the file on disk, not what was rendered

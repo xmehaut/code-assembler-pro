@@ -289,7 +289,8 @@ class MarkdownFormatter:
                     mtime = datetime.fromtimestamp(
                         os.path.getmtime(e.path)
                     ).strftime("%Y-%m-%d %H:%M")
-                    digest = file_sha256(e.path)
+                    # Normally taken by process_file() before it read the file
+                    digest = e.sha256 or file_sha256(e.path)
 
                     meta_files[rel_path] = mtime
                     meta_hashes[rel_path] = digest

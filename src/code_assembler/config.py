@@ -134,6 +134,7 @@ class FileEntry:
     depth: int
     size_bytes: int = 0
     line_count: int = 0
+    sha256: Optional[str] = None  # "sha256:<hex>" of the source bytes, files only
 
     @property
     def name(self) -> str:

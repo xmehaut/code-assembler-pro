@@ -145,54 +145,74 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
                 "file saved during that second counts as modified. Regenerate "
                 "the snapshot to compare file contents."
             )
-    snapshot = manifest.paths
+    matches = _match_files(current_files, manifest.paths)
+    modified = {path for path, key in matches.items()
+                if _has_changed(path, key, manifest)}
+    added = set(current_files) - set(matches)
+    deleted = manifest.paths - set(matches.values())
+    return modified, added, deleted
 
-    modified: Set[str] = set()
-    added: Set[str] = set()
-    deleted: Set[str] = set()
-    matched_keys: Set[str] = set()
 
-    if current_files:
+def _relative_keys(files: Set[str], root: str) -> Dict[str, str]:
+    """{absolute path: path relative to `root`, with forward slashes}."""
+    keys = {}
+    for path in files:
         try:
-            common_root = os.path.commonpath(list(current_files))
-            if os.path.isfile(common_root):
-                common_root = os.path.dirname(common_root)
-        except ValueError:
-            common_root = os.getcwd()
-    else:
+            keys[path] = os.path.relpath(path, root).replace('\\', '/')
+        except ValueError:  # other drive (Windows)
+            keys[path] = normalize_key(path)
+    return keys
+
+
+def _match_files(current_files: Set[str], snapshot: Set[str]) -> Dict[str, str]:
+    """
+    Pair each current file with its key in the snapshot: {path: key}.
+    A key is used at most once; an unpaired file is new.
+
+    Keys were written relative to the working directory of that run
+    (`generate_metadata_block`), so the same lookup comes first, then the
+    common root of the files. As soon as one of them recognises a file it
+    is trusted for all of them: guessing for the rest would pair a new
+    `pkg/__init__.py` with some other `__init__.py`.
+
+    Only when neither recognises anything (snapshot made elsewhere) are
+    paths paired by their trailing components, closest depth first: with
+    `config.py`, `proj/config.py` wins over `proj/api/config.py`.
+    """
+    if not current_files:
+        return {}
+
+    try:
+        common_root = os.path.commonpath(list(current_files))
+        if os.path.isfile(common_root):
+            common_root = os.path.dirname(common_root)
+    except ValueError:
         common_root = os.getcwd()
 
-    for abs_path in current_files:
-        try:
-            rel_path = os.path.relpath(abs_path, common_root).replace('\\', '/')
-            if rel_path.startswith('./'):
-                rel_path = rel_path[2:]
-        except ValueError:
-            rel_path = normalize_key(abs_path)
+    for root in (os.getcwd(), common_root):
+        keys = _relative_keys(current_files, root)
+        exact = {path: key for path, key in keys.items() if key in snapshot}
+        if exact:
+            return exact
 
-        match_key = None
+    # `keys` is now relative to common_root
+    candidates = []
+    for path, rel_path in keys.items():
+        rel_parts = rel_path.split('/')
+        for snap_key in snapshot:
+            snap_parts = snap_key.split('/')
+            shared = min(len(rel_parts), len(snap_parts))
+            if rel_parts[-shared:] == snap_parts[-shared:]:
+                distance = abs(len(rel_parts) - len(snap_parts))
+                candidates.append((distance, rel_path, snap_key, path))
 
-        if rel_path in snapshot:
-            match_key = rel_path
-        else:
-            for snap_key in snapshot:
-                if rel_path.endswith(snap_key) or snap_key.endswith(rel_path):
-                    if Path(rel_path).name == Path(snap_key).name:
-                        match_key = snap_key
-                        break
-
-        if match_key:
-            matched_keys.add(match_key)
-            if _has_changed(abs_path, match_key, manifest):
-                modified.add(abs_path)
-        else:
-            added.add(abs_path)
-
-    for snap_key in snapshot:
-        if snap_key not in matched_keys:
-            deleted.add(snap_key)
-
-    return modified, added, deleted
+    matches: Dict[str, str] = {}
+    used: Set[str] = set()
+    for _, _, snap_key, path in sorted(candidates):
+        if path not in matches and snap_key not in used:
+            matches[path] = snap_key
+            used.add(snap_key)
+    return matches
 
 
 def _has_changed(abs_path: str, snapshot_key: str, manifest: SnapshotManifest) -> bool:

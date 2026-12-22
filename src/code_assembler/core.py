@@ -17,7 +17,7 @@ from .config import AssemblerConfig, FileEntry, CodebaseStats
 from .constants import README_FILENAMES, EMOJI
 from .file_io import read_file_content, read_file_head
 from .formatters import MarkdownFormatter
-from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens
+from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256
 
 
 class CodebaseAssembler:
@@ -94,6 +94,12 @@ class CodebaseAssembler:
             return False
 
         try:
+            # Before reading the content, never after: if the file is edited
+            # while the assembly runs, the recorded hash is then the old
+            # one, and the next --since reports the file. The other way
+            # round, the new hash would sit next to the old content, and
+            # the edit would never be reported.
+            digest = file_sha256(file_path)
             size_bytes = os.path.getsize(file_path)
             size_mb = size_bytes / (1024 * 1024)
             content = ""
@@ -140,7 +146,7 @@ class CodebaseAssembler:
         self.stats.update_largest_file(file_path, size_bytes)
         self.toc_entries.append(FileEntry(
             path=file_path, type='file', depth=depth,
-            size_bytes=size_bytes, line_count=line_count
+            size_bytes=size_bytes, line_count=line_count, sha256=digest
         ))
 
         if self.config.show_progress and not is_truncated:
