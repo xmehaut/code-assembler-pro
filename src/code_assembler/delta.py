@@ -101,11 +101,6 @@ def _warn(message: str) -> None:
     print(f"  [!] {message}", file=sys.stderr)
 
 
-def normalize_key(path: str) -> str:
-    """Normalize a path to lowercase forward-slash form."""
-    return str(Path(path)).replace('\\', '/').lower().strip('/')
-
-
 def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str], Set[str]]:
     """
     Compare `current_files` with the snapshot `md_file`; returns
@@ -158,66 +153,73 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
     return modified, added, deleted
 
 
-def _relative_keys(files: Set[str], root: str) -> Dict[str, str]:
-    """{absolute path: path relative to `root`, with forward slashes}."""
-    keys = {}
-    for path in files:
-        try:
-            keys[path] = os.path.relpath(path, root).replace('\\', '/')
-        except ValueError:  # other drive (Windows)
-            keys[path] = normalize_key(path)
-    return keys
-
-
 def _match_files(current_files: Set[str], snapshot: Set[str]) -> Dict[str, str]:
     """
     Pair each current file with its key in the snapshot: {path: key}.
-    A key is used at most once; an unpaired file is new.
+    An unpaired file is new.
 
-    Keys were written relative to the working directory of that run
-    (`generate_metadata_block`), so the same lookup comes first, then the
-    common root of the files. As soon as one of them recognises a file it
-    is trusted for all of them: guessing for the rest would pair a new
-    `pkg/__init__.py` with some other `__init__.py`.
+    All the keys of a snapshot are relative to one directory, the working
+    directory of the run that wrote it (`generate_metadata_block`). It is
+    not recorded, so it is searched for: the current directory, the common
+    root of the files, and that root's parents are tried, and the one under
+    which the most keys exist on disk is kept. The current directory wins a
+    tie. Any other tie is left undecided, and no file is paired: a file
+    reported as new for no reason is better than a new one left out.
 
-    Only when neither recognises anything (snapshot made elsewhere) are
-    paths paired by their trailing components, closest depth first: with
-    `config.py`, `proj/config.py` wins over `proj/api/config.py`.
+    From there, only exact paths count. Never compare path endings: a new
+    `staging/settings.py` would be paired with a known `settings.py`, and
+    left out of the delta if it is a copy of it.
     """
     if not current_files:
         return {}
 
+    def locate(root: str, keys: Dict[str, str]) -> Tuple[int, Dict[str, str]]:
+        """Where the files would be under `root`, and how many are there."""
+        located = {_absolute(os.path.join(root, path)): key for path, key in keys.items()}
+        return sum(map(os.path.isfile, located)), located
+
+    best_count, from_cwd = locate(os.getcwd(), {key: key for key in snapshot})
+    best, tied = from_cwd, False
     try:
         common_root = os.path.commonpath(list(current_files))
-        if os.path.isfile(common_root):
+    except ValueError:  # files on several drives (Windows)
+        common_root = None
+    if common_root is not None:
+        if not os.path.isdir(common_root):  # a single file
             common_root = os.path.dirname(common_root)
-    except ValueError:
-        common_root = os.getcwd()
+        keys = _without_common_climb(snapshot)
+        for root in (common_root, *map(str, Path(common_root).parents)):
+            count, located = locate(root, keys)
+            if count > best_count:
+                best_count, best, tied = count, located, False
+            elif count == best_count and best is not from_cwd:
+                tied = True
 
-    for root in (os.getcwd(), common_root):
-        keys = _relative_keys(current_files, root)
-        exact = {path: key for path, key in keys.items() if key in snapshot}
-        if exact:
-            return exact
+    if tied or not best_count:
+        return {}
+    return {path: best[_absolute(path)]
+            for path in current_files if _absolute(path) in best}
 
-    # `keys` is now relative to common_root
-    candidates = []
-    for path, rel_path in keys.items():
-        rel_parts = rel_path.split('/')
-        for snap_key in snapshot:
-            snap_parts = snap_key.split('/')
-            shared = min(len(rel_parts), len(snap_parts))
-            if rel_parts[-shared:] == snap_parts[-shared:]:
-                distance = abs(len(rel_parts) - len(snap_parts))
-                candidates.append((distance, rel_path, snap_key, path))
 
-    matches: Dict[str, str] = {}
-    used: Set[str] = set()
-    for _, _, snap_key, path in sorted(candidates):
-        if path not in matches and snap_key not in used:
-            matches[path] = snap_key
-            used.add(snap_key)
-    return matches
+def _without_common_climb(snapshot: Set[str]) -> Dict[str, str]:
+    """
+    {path: key}, where path is the key without its leading `../`s if every
+    key has the same number of them, and the key itself otherwise.
+
+    A snapshot made from a directory that doesn't hold the files (absolute
+    paths in a config, for instance) only has keys like `../../proj/a.py`.
+    That directory is not above the files, so it can't be found; but the
+    one the keys climb to is, and `proj/a.py` is relative to it.
+    """
+    climbs = {key.split('/').count('..') for key in snapshot}  # always leading
+    climb = climbs.pop() if len(climbs) == 1 else 0
+    return {'/'.join(key.split('/')[climb:]): key for key in snapshot}
+
+
+def _absolute(path: str) -> str:
+    """Absolute path in a form that can be compared: on Windows, the same
+    file may come with another case or other separators."""
+    return os.path.normcase(os.path.abspath(path))
 
 
 def _has_changed(abs_path: str, snapshot_key: str, manifest: SnapshotManifest) -> bool:

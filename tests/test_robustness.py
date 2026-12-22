@@ -856,6 +856,101 @@ class TestSinceSameMinute(unittest.TestCase):
         files = {str(p.resolve()) for p in self.project.rglob("*.py")}
         self.assertEqual(get_delta(str(v1), files), (set(), {str(new_file.resolve())}, set()))
 
+    def _delta(self, snapshot, scope):
+        """get_delta() on the .py files under `scope`, as paths relative
+        to self.tmp, from the current directory."""
+        from code_assembler.delta import get_delta
+        found = get_delta(str(snapshot), {str(p) for p in scope.rglob("*.py")})
+        modified, added = ({Path(p).relative_to(self.tmp).as_posix() for p in paths}
+                           for paths in found[:2])
+        return modified, added, found[2]
+
+    def test_since_reports_a_new_directory_holding_a_copy_of_a_known_file(self):
+        """
+        Same working directory all along. A snapshot of `.` has other.py
+        at the root; then a new staging/ gets a copy of it, plus x.py, and
+        `--since` runs on staging/ alone. No recorded path matched as is,
+        so files were paired by the end of their path: staging/other.py
+        with other.py, same content, "not changed". The delta announced
+        x.py only, without a word about the other new file.
+        """
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        staging = self.project / "staging"
+        staging.mkdir()
+        shutil.copy(self.other, staging / "other.py")
+        (staging / "x.py").write_text("X = 1\n", encoding="utf-8")
+
+        _, added, _ = self._delta(v1, staging)
+        self.assertEqual(added, {"project/staging/other.py", "project/staging/x.py"})
+
+    def test_since_from_another_directory_does_not_compare_a_file_with_its_namesake(self):
+        """
+        Snapshot made from the parent directory: the keys are
+        project/settings.py and project/prod/settings.py. The development
+        settings are then copied over the production ones, and `--since`
+        runs from project/ on prod/ alone. prod/settings.py was paired
+        with project/settings.py, the content it had just received, and
+        left out of the delta although it had changed.
+        """
+        prod = self.project / "prod"
+        prod.mkdir()
+        (self.project / "settings.py").write_text("MODE = 'dev'\n", encoding="utf-8")
+        (prod / "settings.py").write_text("MODE = 'prod'\n", encoding="utf-8")
+        os.chdir(self.tmp)
+        v1 = self._assemble("v1.md")
+
+        shutil.copy(self.project / "settings.py", prod / "settings.py")
+        os.chdir(self.project)
+        modified, added, _ = self._delta(v1, prod)
+        self.assertEqual((modified, added), ({"project/prod/settings.py"}, set()))
+
+    def test_since_from_another_directory_reports_nothing_when_nothing_changed(self):
+        """
+        The recorded paths are relative to the directory of the first run.
+        Looking for exact matches only must not turn every file into a new
+        one when `--since` runs from elsewhere: that directory is searched
+        for. Checked for a snapshot made from the parent, from the project
+        itself, and from an unrelated directory (keys in `../../`).
+        """
+        api = self.project / "api"
+        api.mkdir()
+        (api / "calc.py").write_text("RATE = 'api'\n", encoding="utf-8")
+        unrelated = self.tmp / "work" / "deep"
+        elsewhere = self.tmp / "elsewhere"
+        unrelated.mkdir(parents=True)
+        elsewhere.mkdir()
+
+        places = (self.tmp, self.project, api, unrelated, elsewhere)
+        for made_from in (self.tmp, self.project, unrelated):
+            os.chdir(made_from)
+            v1 = self._assemble("v1.md")
+            for run_from in places:
+                with self.subTest(made_from=made_from.name, run_from=run_from.name):
+                    os.chdir(run_from)
+                    self.assertEqual(self._delta(v1, self.project), (set(), set(), set()))
+                    delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
+                    self.assertIn("No changes detected", delta)
+
+    def test_since_does_not_guess_between_two_possible_directories(self):
+        """
+        The only key is calc.py. From an unrelated directory, both
+        project/ and project/copy/ have a calc.py: nothing says which one
+        the snapshot was made from. Choosing could hide a new file, so no
+        file is paired, and copy/calc.py is in the delta.
+        """
+        self.other.unlink()
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        copy = self.project / "copy"
+        copy.mkdir()
+        shutil.copy(self.calc, copy / "calc.py")
+
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        os.chdir(elsewhere)
+        self.assertEqual(self._delta(v1, copy), (set(), {"project/copy/calc.py"}, {"calc.py"}))
+
     def test_since_detects_edit_made_while_the_snapshot_was_being_assembled(self):
         """
         calc.py is read into the snapshot (RATE = 0.20), then edited
