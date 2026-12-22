@@ -1,7 +1,10 @@
 name: CI
 
+# Not on pushes to other branches: with a pull request open, every push would
+# run all the jobs twice.
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
