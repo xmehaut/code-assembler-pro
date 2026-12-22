@@ -137,6 +137,9 @@ issue_format = "[#{issue}](https://github.com/xmehaut/code-assembler-pro/issues/
 # an orphan (`+short-slug.fixed.md`) — never after an internal audit ID.
 issue_pattern = "\\d+"
 wrap = false
+# Setting `ignore`, even empty, makes `towncrier build` strict: a misnamed
+# fragment (`+x.fix.md`) is an error instead of being silently left out.
+ignore = []
 
 [[tool.towncrier.type]]
 directory = "added"

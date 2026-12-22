@@ -590,7 +590,9 @@ class TestSinceSameMinute(unittest.TestCase):
 
     def setUp(self):
         from datetime import datetime
-        self.tmp = Path(tempfile.mkdtemp())
+        # Resolved: on macOS the temporary directory is behind a symlink
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.cwd = os.getcwd()
         self.project = self.tmp / "project"
         self.project.mkdir()
         self.calc = self.project / "calc.py"
@@ -602,6 +604,7 @@ class TestSinceSameMinute(unittest.TestCase):
             os.utime(f, (self.at(10, 0, 5), self.at(10, 0, 5)))
 
     def tearDown(self):
+        os.chdir(self.cwd)  # Windows can't delete the current directory
         shutil.rmtree(self.tmp)
 
     def _assemble(self, name, since=None):
@@ -761,11 +764,6 @@ class TestSinceSameMinute(unittest.TestCase):
                 self.assertIn("generated_at", err.getvalue())
                 self.assertIn("every file", err.getvalue())
 
-    def _run_in(self, cwd: Path):
-        previous = os.getcwd()
-        self.addCleanup(os.chdir, previous)
-        os.chdir(cwd)
-
     def test_since_does_not_confuse_files_sharing_a_name(self):
         """
         Files were paired with snapshot keys by comparing path endings,
@@ -786,7 +784,7 @@ class TestSinceSameMinute(unittest.TestCase):
         elsewhere = self.tmp / "elsewhere" / "deeper"
         elsewhere.mkdir(parents=True)
 
-        self._run_in(self.tmp)
+        os.chdir(self.tmp)
         v1 = self._assemble("v1.md")
         for cwd in (self.tmp, self.project, elsewhere):
             with self.subTest(cwd=cwd.name):
@@ -806,7 +804,7 @@ class TestSinceSameMinute(unittest.TestCase):
         """
         from code_assembler.delta import get_delta
 
-        self._run_in(self.project)
+        os.chdir(self.project)
         (self.project / "__init__.py").write_text("", encoding="utf-8")
         v1 = self._assemble("v1.md")
         new_file = self.project / "pkg" / "__init__.py"

@@ -118,6 +118,21 @@ class TestChangelogFragments(unittest.TestCase):
             [".gitkeep", "_template.md"],
         )
 
+    def test_misnamed_fragment_is_an_error(self):
+        """
+        By default `towncrier build` skips a fragment whose type it does
+        not know: `+x.fix.md` instead of `+x.fixed.md` would vanish from
+        the release notes without a word.
+        """
+        (self.fragments / "+x.fix.md").write_text("Lost.\n", encoding="utf-8")
+        result = subprocess.run(
+            [sys.executable, "-m", "towncrier", "build", "--draft",
+             "--version", "0.0.0", "--dir", str(self.root)],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("+x.fix.md", result.stdout + result.stderr)
+
     def test_section_order_follows_the_historical_headings(self):
         """
         The hand-written entries list sections as Added, Changed, Fixed,

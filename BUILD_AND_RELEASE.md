@@ -257,7 +257,7 @@ git push origin main --tags
 [ ] 8. Test install with [compress-web] extra + --compress on .js files
 [ ] 9. Test a "modules" config end to end
 [ ] 10. twine upload dist/*X.Y.Z*       → Production PyPI
-[ ] 11. git commit + tag + push
+[ ] 11. git commit + push, CI green, then tag + push
 ```
 
 **Release gate, not optional**: run `code-assembler` on this repository's
@@ -266,6 +266,12 @@ non-synthetic bugs (a self-referential metadata match, and false
 truncation-warning positives) were only ever found this way — every
 synthetic test fixture in the suite missed both. See `ROADMAP.md`'s
 *Release gate* section.
+
+This step is now automatic: CI (`.github/workflows/ci.yml`) does it on
+every push for `src/` and `tests/`, and fails if a rebuilt file differs by
+a single byte. Check that CI is green on the commit you are about to tag.
+To run it locally: `python .github/scripts/check_roundtrip.py`.
+`--verify` will replace that script once it exists (`ROADMAP.md`, 1.2).
 
 ---
 

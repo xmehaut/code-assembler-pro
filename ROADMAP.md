@@ -170,8 +170,12 @@ result.
 One such run on 4.6.0 surfaced two real bugs that 106 passing tests had not:
 a self-referential metadata match and four false truncation warnings. Both only
 appear when the analysed codebase documents code-assembler's own markers — which
-no synthetic fixture had thought to do. Once `--verify` (1.2) exists, this becomes
-a single command.
+no synthetic fixture had thought to do.
+
+The round trip on `src/` and `tests/` is now automatic: CI runs it on every push
+and pull request, on Linux, Windows and macOS, and fails if a single byte differs
+(`.github/scripts/check_roundtrip.py`). `--verify` (1.2) will replace that script
+once it exists.
 
 ---
 *Last updated: December 2026 — v4.7.1*
