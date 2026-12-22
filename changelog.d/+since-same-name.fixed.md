@@ -3,7 +3,10 @@
 nothing changed, and a new `staging/settings.py`, copied from a known
 `settings.py`, was left out of the delta. Files are now looked up by
 their exact path. The paths in a snapshot are relative to the directory
-it was made from: `--since` looks for that directory (the current one, or
-one above the files) by checking where the snapshot's files exist. If it
-can't tell, every file counts as new. A renamed directory now shows up as
-added and deleted files, where it went unnoticed.
+it was made from, so run `--since` from there: the current directory is
+used as soon as it holds one of the snapshot's files. Otherwise `--since`
+looks for the directory above the files. It warns on stderr when it used
+another directory, when another one holds more of the snapshot's files,
+and when it found none; in the last two cases the delta says so too,
+since files may then be reported for no reason. A path going through a
+symlink to the project is recognized.

@@ -198,15 +198,16 @@ class CodebaseAssembler:
         """Assemble the complete codebase into a single Markdown string."""
         delta_summary = ""
         if self.since and os.path.exists(self.since):
-            from .delta import get_delta, format_delta_summary
+            from .delta import compute_delta, format_delta_summary
             all_files = self._collect_all_files()
-            # One read of the snapshot: get_delta may hash every file, and
-            # warns on stderr when it has to fall back to dates.
-            modified, added, deleted = get_delta(self.since, all_files)
-            files_to_assemble = modified | added
-            self.deleted_files = deleted
+            # One read of the snapshot: compute_delta may hash every file,
+            # and warns on stderr when it has to guess.
+            delta = compute_delta(self.since, all_files)
+            files_to_assemble = delta.modified | delta.added
+            self.deleted_files = delta.deleted
             self.since_filter = files_to_assemble
-            delta_summary = format_delta_summary(modified, added, deleted)
+            delta_summary = format_delta_summary(
+                delta.modified, delta.added, delta.deleted, delta.note)
 
             if self.config.show_progress:
                 print(f"\n{EMOJI['mag']} Delta mode: {len(files_to_assemble)} file(s) changed")
