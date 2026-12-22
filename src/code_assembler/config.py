@@ -135,6 +135,7 @@ class FileEntry:
     size_bytes: int = 0
     line_count: int = 0
     sha256: Optional[str] = None  # "sha256:<hex>" of the source bytes, files only
+    format: Dict[str, str] = field(default_factory=dict)  # file_io.SourceText.format
 
     @property
     def name(self) -> str:

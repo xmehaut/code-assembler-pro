@@ -10,6 +10,9 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from .file_io import encode_source
+from .utils import bytes_sha256
+
 # Matches only the exact, static last line core.py appends when it
 # genuinely truncates a file (see process_file()'s "# ... [TRUNCATED] ..."
 # block), anchored to the end of the extracted content. A bare substring
@@ -175,6 +178,23 @@ class CodebaseRebuilder:
         last_closing = closing_candidates[-1]
         return search_zone[:last_closing.start()]
 
+    def _format_warnings(self, rel_path: str, data: bytes, file_format: Dict[str, str]) -> List[str]:
+        """What may be wrong in a file written with `file_format`."""
+        warnings = []
+        if file_format.get("eol") == "mixed":
+            warnings.append(
+                f"Warning: {rel_path} had mixed line endings, now "
+                f"{file_format.get('main_eol', 'lf').upper()} throughout.")
+        encoding = file_format.get("encoding", "utf-8")
+        if (encoding not in ("utf-8", "utf-8-sig")
+                and self.metadata.get("hashes", {}).get(rel_path) != bytes_sha256(data)):
+            # The encoding is a guess. Unmodified, the bytes are right even
+            # if it's wrong; but a character added since was encoded with it.
+            warnings.append(
+                f"Warning: {rel_path} is not the original file any more, and was written "
+                f"in {encoding}, a guess made at assembly time: check its accented characters.")
+        return warnings
+
     def rebuild(self) -> Tuple[int, List[str]]:
         """
         Execute the reconstruction process.
@@ -186,6 +206,9 @@ class CodebaseRebuilder:
             return 0, ["No valid metadata found in the Markdown file. Rebuild impossible."]
 
         files_to_rebuild = self.metadata.get("files", {})
+        # Absent from a 4.7 snapshot, which didn't record formats: its files
+        # are written as 4.7 did, with the system's line endings.
+        formats = self.metadata.get("formats")
         created_count = 0
         errors = []
 
@@ -212,8 +235,16 @@ class CodebaseRebuilder:
                 continue
 
             try:
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                target_path.write_text(content, encoding='utf-8')
+                file_format = (formats or {}).get(rel_path, {})
+                if formats is None:
+                    target_path.parent.mkdir(parents=True, exist_ok=True)
+                    target_path.write_text(content, encoding='utf-8')
+                else:
+                    # Before creating anything: this is what may fail
+                    data = encode_source(content, file_format)
+                    target_path.parent.mkdir(parents=True, exist_ok=True)
+                    target_path.write_bytes(data)
+                    errors.extend(self._format_warnings(rel_path, data, file_format))
 
                 # Check for truncation warning — anchored suffix match,
                 # see _TRUNCATION_SUFFIX_RE for why a bare substring
@@ -222,6 +253,10 @@ class CodebaseRebuilder:
                     errors.append(f"Warning: {rel_path} was truncated in the source MD.")
 
                 created_count += 1
+            except UnicodeEncodeError as e:
+                errors.append(
+                    f"Failed to write {rel_path}: {e.object[e.start]!r} doesn't exist in "
+                    f"the file's encoding, {file_format.get('encoding', 'utf-8')}")
             except Exception as e:
                 errors.append(f"Failed to write {rel_path}: {str(e)}")
 

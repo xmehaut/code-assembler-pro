@@ -10,14 +10,13 @@ since the last assembly.
 import json
 import os
 import re
-import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, Iterator, Optional, Set, Tuple
 
-from .utils import file_sha256
+from .utils import file_sha256, warn
 
 _METADATA_RE = re.compile(r'<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->', re.DOTALL)
 
@@ -98,10 +97,6 @@ def extract_metadata(md_file: str) -> Dict[str, datetime]:
     return dict(manifest.files) if manifest else {}
 
 
-def _warn(message: str) -> None:
-    print(f"  [!] {message}", file=sys.stderr)
-
-
 @dataclass
 class Delta:
     """
@@ -153,14 +148,14 @@ def compute_delta(md_file: str, current_files: Set[str]) -> Delta:
 
     if manifest.hashes is None:
         if manifest.generated_at is None:
-            _warn(
+            warn(
                 f"--since: {md_file} has no content hashes (written by 4.7 or "
                 "earlier) and no readable generated_at: every file it lists "
                 "is treated as modified. Regenerate the snapshot to compare "
                 "file contents."
             )
         else:
-            _warn(
+            warn(
                 f"--since: {md_file} has no content hashes (written by 4.7 or "
                 "earlier). Changes were detected from modification dates: a "
                 "file counts as modified if it was saved at or after the "
@@ -232,7 +227,7 @@ def _locate_snapshot(
 
     exist = "exists" if cwd_count == 1 else "exist"
     if cwd_count and best_count > cwd_count:
-        _warn(
+        warn(
             f"--since: the paths in {md_file} were read from the current "
             f"directory ({cwd}), where {cwd_count} of its {total} files {exist}, "
             f"but {best_root} holds {best_count}. If the snapshot was made there, "
@@ -249,7 +244,7 @@ def _locate_snapshot(
         return _LocatedSnapshot(cwd, cwd_files)
 
     if best_count and not tied:
-        _warn(
+        warn(
             f"--since: none of the files listed in {md_file} exists from the "
             f"current directory ({cwd}); {best_count} of {total} were found from "
             f"{best_root}, which was used instead. If the snapshot was not made "
@@ -257,7 +252,7 @@ def _locate_snapshot(
         )
         return _LocatedSnapshot(best_root, best_files)
 
-    _warn(
+    warn(
         f"--since: can't tell which directory the paths in {md_file} are "
         "relative to, so every file is treated as new. Run --since from the "
         "directory the snapshot was made from."

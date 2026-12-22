@@ -9,6 +9,7 @@ import re
 import fnmatch
 import hashlib
 import subprocess
+import sys
 import platform
 from pathlib import Path, PurePosixPath
 from typing import List
@@ -28,6 +29,16 @@ def normalize_path(path: str) -> str:
     if not path:
         return ""
     return str(PurePosixPath(path)).replace("\\", "/").lower().rstrip("/")
+
+
+def warn(message: str) -> None:
+    """Print a warning on stderr: stdout may be piped or parsed."""
+    print(f"  [!] {message}", file=sys.stderr)
+
+
+def bytes_sha256(data: bytes) -> str:
+    """`file_sha256` of a content already read."""
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def file_sha256(path: str) -> str:

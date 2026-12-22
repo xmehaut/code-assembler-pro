@@ -271,9 +271,16 @@ class MarkdownFormatter:
         minute missed an edit saved within the same minute, and flagged a
         `touch` as a change. `files` keeps the dates alongside, for
         readers of 4.7 snapshots and until the roadmap removes them.
+
+        `formats` maps a path to what its text here doesn't say: line
+        endings, encoding (see file_io.SourceText). Only for files that are
+        not UTF-8 with LF endings, but the key itself is always written:
+        without it, `--rebuild` takes the snapshot for one made by 4.7,
+        which didn't record formats.
         """
         meta_files = {}
         meta_hashes = {}
+        meta_formats = {}
 
         # Use Current Working Directory as the stable root for all relative paths
         common_root = os.getcwd()
@@ -294,6 +301,8 @@ class MarkdownFormatter:
 
                     meta_files[rel_path] = mtime
                     meta_hashes[rel_path] = digest
+                    if e.format:
+                        meta_formats[rel_path] = e.format
                 except (OSError, ValueError):
                     # Skip files that cannot be accessed or are on different drives (Windows)
                     continue
@@ -303,6 +312,7 @@ class MarkdownFormatter:
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "files": meta_files,
             "hashes": meta_hashes,
+            "formats": meta_formats,
         }
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers

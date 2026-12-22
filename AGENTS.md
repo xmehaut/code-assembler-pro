@@ -149,6 +149,14 @@ file — don't let the two drift again by restating a roadmap decision here.
 
 ## Known pitfalls / rules to follow
 
+**Source files are read and written as bytes.** Never `read_text()`,
+`write_text()` or `open()` in text mode for a file that `--rebuild` must
+give back: Python converts line endings silently, differently on each
+system, which is how CRLF files used to be rewritten. Go through
+`decode_source` / `encode_source` (file_io.py). What the snapshot's text
+can't carry (line endings, encoding) goes in `formats`, in the metadata
+block, not in the text: an LLM would not keep it there.
+
 **`pyproject.toml` and `uv.lock` change together.** Any change to the
 dependencies (extras included) or to the version in `pyproject.toml` is
 followed by `uv lock`, and `uv.lock` goes in the same commit. The lock

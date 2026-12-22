@@ -20,7 +20,7 @@ Copy-pasting raw files into a chat window leads to context loss. **Code Assemble
 2.  **♻️ Bidirectional Workflow:** Use `--rebuild` to turn an AI's Markdown response back into a physical directory structure.
 3.  **⏱️ Token Efficiency:** Use `--since` (Delta Mode) to send only modified files, saving thousands of tokens.
 4.  **✂️ Smart Compression:** Use `--compress` to reduce a dependency's code to signatures + docstrings only — dramatically shrinking token count while preserving full structural context.
-5.  **🛡️ Metadata Manifest:** Injects a hidden JSON manifest for 100% reliable project reconstruction and change tracking.
+5.  **🛡️ Metadata Manifest:** Injects a hidden JSON manifest for project reconstruction and change tracking. A file you didn't modify is rebuilt byte for byte, line endings and encoding included ([what isn't](#what-a-rebuild-gives-back)).
 6.  **🗂️ Monorepo-Aware:** Assemble every sub-project in one pass with `modules` — one Markdown file each, cross-linked so an agent knows what else exists without opening it first.
 
 ---
@@ -96,6 +96,16 @@ Restore a project from a Markdown file (e.g., after an AI refactor):
 code-assembler --rebuild refactored_codebase.md --output-dir ./restored_project
 ```
 The full loop: assemble → paste into your LLM → ask for changes → save the response → `--rebuild` it back into place. Every generated snapshot carries a hidden metadata manifest, so this round-trip works even weeks later.
+
+#### What a rebuild gives back
+
+An unmodified file comes back with the same bytes: line endings (LF, CRLF, CR), encoding and byte order mark included, on any system. A modified file keeps its line endings and encoding. Except:
+
+- **Truncated or compressed files** (`--compress`, or larger than the size limit): the snapshot only holds part of them.
+- **Mixed line endings:** the most frequent one is used throughout. Both the assembly and `--rebuild` say so.
+- **Markdown files that look like a snapshot:** a heading with a path in backticks followed by a code block, or a `README context` heading, is taken for the start of another file. The file may be cut there or left out, **not always with a message**.
+
+A file that isn't UTF-8 is read with a guessed encoding, and reported: it comes back intact if unmodified, but some characters may be wrong in the snapshot. If its bytes couldn't be restored, it is left out, with a message.
 
 ### 4. Compress a Dependency (The "Skeleton" Workflow)
 Generate a lightweight snapshot of a third-party package — full structure, minimal tokens:

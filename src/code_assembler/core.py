@@ -15,9 +15,19 @@ from typing import List, Optional, Set, Dict
 from .analyzers import ArchitectureAnalyzer
 from .config import AssemblerConfig, FileEntry, CodebaseStats
 from .constants import README_FILENAMES, EMOJI
-from .file_io import read_file_content, read_file_head
+from .file_io import (
+    UnrestorableSourceError, decode_source, detect_encoding, read_file_content, read_file_head,
+)
 from .formatters import MarkdownFormatter
-from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256
+from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256, bytes_sha256, warn
+
+
+def _display_path(file_path: str) -> str:
+    """Shortest unambiguous path for a message."""
+    try:
+        return os.path.relpath(file_path)
+    except ValueError:  # other drive (Windows)
+        return file_path
 
 
 class CodebaseAssembler:
@@ -94,21 +104,26 @@ class CodebaseAssembler:
             return False
 
         try:
-            # Before reading the content, never after: if the file is edited
-            # while the assembly runs, the recorded hash is then the old
-            # one, and the next --since reports the file. The other way
-            # round, the new hash would sit next to the old content, and
-            # the edit would never be reported.
-            digest = file_sha256(file_path)
+            # The hash must be the one of the content that goes in the
+            # snapshot. If the file is edited while the assembly runs and
+            # the new hash sits next to the old content, --since never
+            # reports the edit: hash the very bytes that are decoded, or,
+            # for a truncated file, hash it before reading it.
             size_bytes = os.path.getsize(file_path)
             size_mb = size_bytes / (1024 * 1024)
             content = ""
+            file_format = {}
             is_truncated = False
 
             if size_mb > self.config.max_file_size_mb:
                 if self.config.truncate_large_files:
                     limit = self.config.truncation_limit_lines
-                    content = read_file_head(file_path, limit)
+                    digest = file_sha256(file_path)
+                    encoding = detect_encoding(file_path)
+                    if encoding != 'utf-8':
+                        warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, "
+                             "a guess: some characters may be wrong.")
+                    content = read_file_head(file_path, limit, encoding)
                     content += (
                         f"\n\n# ... [TRUNCATED] ...\n"
                         f"# Content truncated because > {self.config.max_file_size_mb}MB.\n"
@@ -121,13 +136,21 @@ class CodebaseAssembler:
                     self.stats.skip_file(file_path, f"too large: {size_mb:.1f}MB")
                     return False
             else:
-                content = read_file_content(file_path)
+                data = Path(file_path).read_bytes()
+                digest = bytes_sha256(data)
+                source = decode_source(data)
+                content, file_format = source.text, source.format
+                self._warn_about_format(file_path, file_format)
 
+        except UnrestorableSourceError as e:
+            warn(f"{_display_path(file_path)}: left out of the snapshot: {e}.")
+            self.stats.skip_file(file_path, str(e))
+            return False
         except OSError as e:
             self.stats.skip_file(file_path, f"system error: {e}")
             return False
 
-        if content.startswith("[ERROR]"):
+        if is_truncated and content.startswith("[ERROR]"):
             self.stats.skip_file(file_path, "read error")
             return False
 
@@ -146,7 +169,7 @@ class CodebaseAssembler:
         self.stats.update_largest_file(file_path, size_bytes)
         self.toc_entries.append(FileEntry(
             path=file_path, type='file', depth=depth,
-            size_bytes=size_bytes, line_count=line_count, sha256=digest
+            size_bytes=size_bytes, line_count=line_count, sha256=digest, format=file_format
         ))
 
         if self.config.show_progress and not is_truncated:
@@ -154,6 +177,19 @@ class CodebaseAssembler:
             print(f"  {EMOJI['success']} {Path(file_path).name} ({line_count:,} lines{compress_tag})")
 
         return True
+
+    @staticmethod
+    def _warn_about_format(file_path: str, file_format: Dict[str, str]) -> None:
+        """Say what the reader of the snapshot, or a rebuild, may get wrong."""
+        encoding = file_format.get("encoding", "utf-8")
+        if encoding not in ("utf-8", "utf-8-sig"):
+            warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, a guess: some "
+                 "characters may be wrong in the snapshot. Unmodified, the file is still "
+                 "rebuilt with its original bytes.")
+        if file_format.get("eol") == "mixed":
+            warn(f"{_display_path(file_path)}: mixed line endings, a snapshot can't say which "
+                 f"line has which: a rebuild will use {file_format['main_eol'].upper()} "
+                 "throughout.")
 
     def process_readme(self, dir_path: str, depth: int = 0) -> bool:
         """Process README file if it exists in the directory for context."""
