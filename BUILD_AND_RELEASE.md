@@ -64,30 +64,7 @@ code-assembler src/ --ext py --compress --output test_compress.md   # Test compr
 
 ---
 
-## Step 2 — Run the Test Suite
-
-```bash
-pytest tests/ -v
-```
-
-**All tests must pass before publishing.** Don't rely on a specific test
-count in this guide — it grows with every feature and any number written
-here would be stale within a release or two. Read pytest's own summary
-line instead:
-
-```
-===== N passed, 1 skipped =====
-```
-
-The one skip is **expected**: it corresponds to a tree-sitter test that
-only runs when the optional tree-sitter packages are installed. Do not try
-to "fix" it or make it mandatory — see `AGENTS.md` if you're unsure why.
-
-> **Rule:** Never publish if a single test fails (the one expected skip is fine).
-
----
-
-## Step 3 — Update Version Number
+## Step 2 — Update Version, Lock File and CHANGELOG
 
 In `pyproject.toml`:
 ```toml
@@ -132,13 +109,65 @@ The version is always passed explicitly — towncrier is deliberately not
 configured to read `__version__`, whose fallback is maintained by hand.
 `--yes` deletes the fragments it used: that deletion, the new
 `CHANGELOG.md` entry and the version bump all go into the release commit
-(Step 7). Preview first with `towncrier build --draft --version X.Y.Z`.
+(Step 4). Preview first with `towncrier build --draft --version X.Y.Z`.
 
 ---
 
-## Step 4 — Build the Package
+## Step 3 — Run the Test Suite
 
 ```bash
+pytest tests/ -v
+```
+
+**All tests must pass before publishing.** Don't rely on a specific test
+count in this guide — it grows with every feature and any number written
+here would be stale within a release or two. Read pytest's own summary
+line instead:
+
+```
+===== N passed, 1 skipped =====
+```
+
+The one skip is **expected**: it corresponds to a tree-sitter test that
+only runs when the optional tree-sitter packages are installed. Do not try
+to "fix" it or make it mandatory — see `AGENTS.md` if you're unsure why.
+
+> **Rule:** Never publish if a single test fails (the one expected skip is fine).
+
+---
+
+## Step 4 — Commit & Push, Without a Tag
+
+```bash
+git add -A
+git commit -m "feat: vX.Y.Z - <one-line summary of what shipped>"
+git push origin main
+```
+
+No tag yet: it goes on this commit once CI and TestPyPI have accepted it
+(Step 8).
+
+---
+
+## Step 5 — Wait for CI on This Commit
+
+In the repository's *Actions* tab, every job must be green on the commit
+you just pushed: the tests on Linux, Windows and macOS, and the round trip
+on this repository's own source.
+
+**Don't build or publish before that.** A version published on PyPI can't
+be replaced: a problem found afterwards costs a new version number. If a
+job fails, fix it, push another commit, and wait for CI again.
+
+---
+
+## Step 6 — Build the Package
+
+Build from the commit CI accepted, and nothing else:
+
+```bash
+git status --short     # must print nothing
+git log -1 --oneline   # must be the commit that is green in CI
 python -m build
 ```
 
@@ -167,7 +196,7 @@ somewhere else wouldn't be — that's the failure mode this step catches.
 
 ---
 
-## Step 5 — Publish to TestPyPI
+## Step 7 — Publish to TestPyPI
 
 ```bash
 twine upload --repository testpypi dist/code_assembler_pro-X.Y.Z*
@@ -219,9 +248,24 @@ head -15 smoke_a.md   # frontmatter should show module: a, siblings: []
 
 ---
 
-## Step 6 — Publish to PyPI (Production)
+## Step 8 — Tag & Push the Tag
 
-Once TestPyPI validation is successful:
+Once TestPyPI validation is successful, still on the same commit:
+
+```bash
+git tag vX.Y.Z
+git push origin vX.Y.Z
+```
+
+**The tag comes before PyPI.** Every snapshot's frontmatter has an
+`agents_doc` link to `AGENTS.md` at the tag `vX.Y.Z`. That link must work
+from the moment the package is public.
+
+---
+
+## Step 9 — Publish to PyPI (Production)
+
+Upload the files tested in Step 7, without rebuilding them:
 
 ```bash
 twine upload dist/code_assembler_pro-X.Y.Z*
@@ -232,32 +276,23 @@ The package will be available at:
 
 ---
 
-## Step 7 — Git Tag & Push
-
-```bash
-git add -A
-git commit -m "feat: vX.Y.Z - <one-line summary of what shipped>"
-git tag vX.Y.Z
-git push origin main --tags
-```
-
----
-
 ## Quick Checklist
 
 ```
 [ ] 1. pip install -e ".[dev]"
-[ ] 2. pytest tests/ -v                 → all pass, 1 expected skip
-[ ] 3. Update version in pyproject.toml (and constants.py's fallback) to X.Y.Z,
-       then uv lock, then towncrier build --version X.Y.Z --yes
-[ ] 4. python -m build                  → .whl + .tar.gz in dist/
-[ ] 5. Verify j2 templates inside the .whl (especially if one was just added)
-[ ] 6. twine upload --repository testpypi dist/*X.Y.Z*
-[ ] 7. Test standard install + --compress on Python files (no extra needed)
-[ ] 8. Test install with [compress-web] extra + --compress on .js files
-[ ] 9. Test a "modules" config end to end
-[ ] 10. twine upload dist/*X.Y.Z*       → Production PyPI
-[ ] 11. git commit + push, CI green, then tag + push
+[ ] 2. Update version in pyproject.toml (and constants.py's fallback, ROADMAP.md)
+       to X.Y.Z, then uv lock, then towncrier build --version X.Y.Z --yes
+[ ] 3. pytest tests/ -v                 → all pass, 1 expected skip
+[ ] 4. git commit + git push            → no tag yet
+[ ] 5. CI green on this commit          → nothing is built or published before
+[ ] 6. python -m build, from this commit → .whl + .tar.gz in dist/
+       Verify j2 templates inside the .whl (especially if one was just added)
+[ ] 7. twine upload --repository testpypi dist/*X.Y.Z*
+       Test standard install + --compress on Python files (no extra needed)
+       Test install with [compress-web] extra + --compress on .js files
+       Test a "modules" config end to end
+[ ] 8. git tag vX.Y.Z + git push origin vX.Y.Z
+[ ] 9. twine upload dist/*X.Y.Z*        → Production PyPI
 ```
 
 **Release gate, not optional**: run `code-assembler` on this repository's
@@ -269,7 +304,7 @@ synthetic test fixture in the suite missed both. See `ROADMAP.md`'s
 
 This step is now automatic: CI (`.github/workflows/ci.yml`) does it on
 every push for `src/` and `tests/`, and fails if a rebuilt file differs by
-a single byte. Check that CI is green on the commit you are about to tag.
+a single byte. Step 5 waits for it before anything is built.
 To run it locally: `python .github/scripts/check_roundtrip.py`.
 `--verify` will replace that script once it exists (`ROADMAP.md`, 1.2).
 
