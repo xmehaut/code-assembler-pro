@@ -14,12 +14,16 @@ instead.
 ## Prerequisites
 
 ```bash
-pip install build twine
+pip install -U build twine
 ```
 
 plus [uv](https://docs.astral.sh/uv/), to keep `uv.lock` in step with
 `pyproject.toml`. The development tools (`pytest`, `pyyaml`, `towncrier`) come with the
 package's `dev` extra, installed in Step 1.
+
+`-U` matters: `setuptools` writes version 2.4 of the metadata, which an old
+`twine`, or `twine` 6.0 with an old `pkginfo`, refuses. The message then
+mentions `Metadata-Version` or `license-file`.
 
 Required accounts:
 - [PyPI](https://pypi.org/manage/account/) — Production publication
@@ -189,7 +193,7 @@ python .github/scripts/check_package.py dist/code_assembler_pro-X.Y.Z-py3-none-a
 ```
 
 The script creates the environment and removes it. It checks `--version`,
-the round trip on this repository, `--compress` on Python without any extra,
+the `LICENSE` file, the round trip on this repository, `--compress` on Python without any extra,
 a `modules` config, then `--compress` on JavaScript with the `compress-js`
 extra. Every line must say `OK`. It fails if a template is not in the wheel
 (`package-data` in `pyproject.toml` only covers `templates/` and

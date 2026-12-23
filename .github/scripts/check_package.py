@@ -15,6 +15,7 @@ import sys
 import tempfile
 import tomllib
 import venv
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +59,14 @@ class Package:
         version = self.run(self.command, "--version").split()[-1]
         assert version == expected["project"]["version"], f"{version}, not the one of pyproject.toml"
 
+    def check_license(self) -> None:
+        # The MIT license asks for its text to be in every copy
+        with zipfile.ZipFile(self.wheel) as archive:
+            files = [name for name in archive.namelist() if name.endswith("/licenses/LICENSE")]
+            assert len(files) == 1, "LICENSE is not in the wheel"
+            text = archive.read(files[0]).decode("utf-8")
+        assert text.split() == (ROOT / "LICENSE").read_text(encoding="utf-8").split(), text
+
     def check_round_trip(self) -> None:
         self.run(self.python, str(ROOT / ".github" / "scripts" / "check_roundtrip.py"), self.command)
 
@@ -89,8 +98,8 @@ def main() -> int:
     failed = False
     with tempfile.TemporaryDirectory() as directory:
         package = Package(wheel, Path(directory))
-        for check in (package.check_version, package.check_round_trip, package.check_compress,
-                      package.check_modules, package.check_compress_extra):
+        for check in (package.check_version, package.check_license, package.check_round_trip,
+                      package.check_compress, package.check_modules, package.check_compress_extra):
             name = check.__name__.removeprefix("check_").replace("_", " ")
             try:
                 check()
