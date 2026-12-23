@@ -152,6 +152,7 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
                 + draw.choice(["", "\n", "\n\n"])
                 for name in draw.sample(names, draw.randint(1, 6))
             }
+            files["a.py"] = "A = 1\n"  # one file at least, with .py only
             extensions = draw.choice([(".py", ".md"), (".py",)])
             expected = {name: text for name, text in files.items() if name.endswith(extensions)}
             with self.subTest(document=i):

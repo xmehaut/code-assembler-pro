@@ -44,8 +44,9 @@ file is what `--rebuild` actually parses; the frontmatter is there so you
 don't have to go looking for it.
 
 Before relying on the content, read the `## Stats` section: it names the
-files that were left out, and those whose text may be wrong because their
-encoding was guessed or some of their bytes are invalid. If you edit a
+files that were left out, the paths that were asked for and not found, and
+the files whose text may be wrong because their encoding was guessed or some
+of their bytes are invalid. If you edit a
 file with `�` in it, leave those characters where they are: they stand
 for bytes that `--rebuild` puts back.
 
@@ -284,6 +285,17 @@ another drive is `_drives/D/lib/a.py`. Don't take a key for a path to
 write to or to open: `without_common_climb` and `reason_to_refuse` are for
 `--rebuild`, `path_on_drive` for `--since`. Compare the components of a
 path, never its text: `app/[...slug]/page.tsx` holds `..`.
+
+**Exclusion patterns are compared with the paths as they were given, never
+with what is above them.** `_excluded_by` (core.py) is the only place that
+decides, for the assembly, `--since` and the READMEs. A pattern without `/`
+is compared with the name of each file or directory met in the walk: a
+project in `/home/me/build/` used to give an empty snapshot. A pattern with
+`/` is compared with the whole path, so don't make the path relative first:
+an absolute pattern would let through what it excludes.
+
+**No empty snapshot.** `assemble()` raises if there is no file to assemble,
+and says why (`_why_nothing`). An empty delta is a result.
 
 **A file is assembled once, whatever the paths given.** With `. src`,
 `_is_new` (core.py) skips the second visit. Two copies would make `files:`

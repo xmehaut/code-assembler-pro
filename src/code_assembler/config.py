@@ -164,6 +164,7 @@ class CodebaseStats:
     max_depth: int = 0
     skipped_files: List[str] = field(default_factory=list)
     doubtful_files: List[str] = field(default_factory=list)
+    missing_paths: List[str] = field(default_factory=list)
 
     def update_largest_file(self, path: str, size: int):
         if not self.largest_file or size > self.largest_file[1]:

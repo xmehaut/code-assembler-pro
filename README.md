@@ -153,7 +153,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 
 | Option | Description |
 |--------|-------------|
-| `paths` | Files or directories to analyze |
+| `paths` | Files or directories to analyze. If there is no file to assemble, nothing is written and the exit code is 1 |
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
@@ -167,7 +167,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--description` | Free-text description embedded in the frontmatter |
 | `--config` / `-c` | Load a JSON configuration file |
 | `--save-config` | Save the current CLI flags to a JSON file (no wizard needed) |
-| `--exclude` / `-x` | Patterns to exclude (added to defaults) |
+| `--exclude` / `-x` | Patterns to exclude (added to defaults). Without `/` (`build`, `*.egg`): the names in the paths given, never the directories above. With `/` (`src/generated`): the whole path |
 | `--show-excludes` | Print the full list of default exclusion patterns |
 | `--no-recursive` | Disable recursion into subdirectories (default: recursive) |
 | `--no-readmes` | Disable automatic README inclusion for folder context |

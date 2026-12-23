@@ -1,6 +1,14 @@
 ## Stats
 
 **{{ total_files }}** files | **{{ total_lines }}** lines | ~**{{ estimated_tokens }}** tokens | Extensions: {{ extensions | join(', ') }}
+{% if missing_paths %}
+
+Asked for, but not found: {{ missing_paths | length }} path(s)
+
+{% for path in missing_paths %}
+- `{{ path }}`
+{% endfor %}
+{% endif %}
 {% if skipped_files %}
 
 Skipped, not in this document: {{ skipped_files | length }} file(s)

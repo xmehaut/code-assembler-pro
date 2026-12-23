@@ -103,7 +103,9 @@ Each file is therefore written twice. The body is not changed by phase 2.
 **Configuration errors** (§2, §3, §4, §6) raise `ValueError` before any file is written.
 
 **Runtime failures** (missing path, permission error) concern one module. It is reported and the others are still
-assembled. In a batch, a path that does not exist is a failure, whereas `assemble_codebase()` alone accepts it.
+assembled. In a batch, a path that does not exist is a failure, whereas `assemble_codebase()` alone only warns about it
+if another path exists. A module with no file to assemble fails too: nothing is written for it, and the file of a
+previous run is left as it is.
 
 ```python
 {"succeeded": {"api": "codebase_api.md"}, "failed": {"ghost": "path(s) not found: ./ghost"}}

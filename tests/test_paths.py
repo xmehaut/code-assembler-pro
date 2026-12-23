@@ -19,11 +19,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from code_assembler import cli
-from code_assembler.core import assemble_codebase
+from code_assembler.core import assemble_codebase, assemble_modules
 from code_assembler.paths import (
     file_key, path_on_drive, reason_to_refuse, without_common_climb,
 )
 from code_assembler.rebuilder import CodebaseRebuilder
+from code_assembler.snapshot import find_metadata
 
 
 class TestFileKey(unittest.TestCase):
@@ -241,6 +242,163 @@ class TestWaysToGiveAPath(ProjectTestCase):
             self.assemble("src")
         files, messages = self.rebuild()
         self.assertEqual((files["src/a.py"], messages), ("A = 1\n", []))
+
+
+class TestNothingToAssemble(ProjectTestCase):
+    """An empty snapshot was written, with exit code 0: after a mistake in a
+    path, it replaced a good one."""
+
+    def setUp(self):
+        super().setUp()
+        os.chdir(self.w / "p")
+        self.snapshot.write_text("the previous snapshot", encoding="utf-8")
+
+    def assert_error(self, expected, *args):
+        code, output = self.run_cli(*args, "--output", self.snapshot)
+        self.assertEqual(code, 1, output)
+        self.assertIn("No file to assemble, so nothing was written", output)
+        self.assertIn(expected, output)
+        self.assertEqual(self.snapshot.read_text(encoding="utf-8"), "the previous snapshot")
+
+    def test_the_error_says_why(self):
+        (self.w / "p" / "venv").mkdir()
+        (self.w / "p" / "venv" / "a.py").write_text("V = 1\n", encoding="utf-8")
+        (self.w / "p" / "src" / "build").mkdir()
+        for expected, args in (
+            ('"srcc" not found', ["srcc", "--ext", "py"]),
+            ('"" not found', ["", "--ext", "py"]),
+            ('"venv" excluded by the pattern "venv"', ["venv", "--ext", "py"]),
+            ('no .ts, .tsx file in "src" (excluded: build/)', ["src", "--ext", "ts", "tsx"]),
+            ('(excluded: a.py, build/, d/)', ["src", "--ext", "py", "--exclude", "a.py", "d"]),
+            ('no .py, Makefile file in "src/d"', ["src/d", "--ext", "py", "Makefile", "-x", "b.py"]),
+            ('"srcc" not found; "venv" excluded by the pattern "venv"; no .ts file in "src"',
+             ["srcc", "venv", "src", "--ext", "ts"]),
+        ):
+            with self.subTest(args=args):
+                self.assert_error(expected, *args)
+
+    def test_every_file_left_out(self):
+        config = self.w / "config.json"
+        config.write_text(json.dumps({
+            "paths": ["src"], "extensions": [".py"], "output": str(self.snapshot),
+            "max_file_size_mb": 0.000001, "truncate_large_files": False}), encoding="utf-8")
+        self.assert_error("left out: `src/a.py`: too large", "--config", config)
+
+    def test_an_empty_module_fails_and_the_others_are_assembled(self):
+        (self.w / "p" / "empty").mkdir()
+        result = assemble_modules({
+            "extensions": [".py"], "output": str(self.w / "out" / "m.md"), "show_progress": False,
+            "modules": {"src": {"paths": ["src"]}, "empty": {"paths": ["empty"]}}})
+        self.assertEqual(list(result["succeeded"]), ["src"])
+        self.assertIn('no .py file in "empty"', result["failed"]["empty"])
+        self.assertFalse((self.w / "out" / "m_empty.md").exists())
+
+    def test_an_empty_delta_is_a_result(self):
+        self.assemble("src")
+        self.assertEqual(self.delta("src"), ["✅ No changes detected since last snapshot"])
+        (self.w / "p" / "src" / "a.py").unlink()
+        self.assertEqual(self.delta("src"), ["❌ Deleted (1): a.py"])
+        # Nothing left to tell which directory the snapshot was made from
+        (self.w / "p" / "src" / "d" / "b.py").unlink()
+        self.assertIn("could not be located", self.delta("src")[0])
+
+    def test_a_delta_of_paths_that_do_not_exist_is_an_error(self):
+        self.assemble("src")
+        delta = self.w / "out" / "delta.md"
+        code, output = self.run_cli(
+            "srcc", "--ext", "py", "--since", self.snapshot, "--output", delta)
+        self.assertEqual(code, 1)
+        self.assertIn('"srcc" not found', output)
+        self.assertFalse(delta.exists())
+
+    def test_a_missing_path_among_others_is_reported(self):
+        """A config shared by several projects may name a directory that one of
+        them doesn't have."""
+        for missing in ("docs", str(self.w / "p" / "docs")):
+            for since in (None, self.snapshot):
+                with self.subTest(missing=missing, since=since):
+                    text = self.assemble(
+                        "src", missing, since=since, output=since and self.w / "out" / "delta.md")
+                    self.assertIn(f'"{missing}" not found', self.messages)
+                    self.assertIn("Asked for, but not found: 1 path(s)\n\n- `docs`\n", text)
+
+
+class TestExclusions(ProjectTestCase):
+    def keys(self, *paths, exclude=()):
+        """The files assembled, after a check that `--since` finds the same."""
+        def run(output, since=None):
+            with redirect_stderr(StringIO()) as messages:
+                text = assemble_codebase(
+                    list(map(str, paths)), [".py"], list(map(str, exclude)), output=str(output),
+                    show_progress=False, since=since)
+            self.messages = messages.getvalue()
+            return sorted(find_metadata(text)[1]["files"])
+
+        keys = run(self.snapshot)
+        (self.w / "empty.md").write_text("", encoding="utf-8")
+        self.assertEqual(run(self.w / "out" / "delta.md", str(self.w / "empty.md")), keys)
+        return keys
+
+    def write(self, *names):
+        for name in names:
+            path = self.w / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("X = 1\n", encoding="utf-8")
+
+    def test_a_directory_above_the_path_given_does_not_exclude_it(self):
+        """`build` is excluded by default. Everything was, for a project in a
+        directory of that name, and the snapshot was empty."""
+        self.write("build/q/src/a.py", "build/q/src/dist/b.py")
+        real = Path(os.path.realpath(self.w))
+        for run_from, path, key in (
+            ("elsewhere", real / "build" / "q" / "src", "../build/q/src/a.py"),
+            ("elsewhere", "../build/q/src/", "../build/q/src/a.py"),
+            ("build/q", self.w / "build" / "q" / "src", "src/a.py"),
+            (".", "build/q", "build/q/src/a.py"),
+        ):
+            with self.subTest(run_from=run_from, path=path):
+                os.chdir(real / run_from)
+                self.assertEqual(self.keys(path), [key])
+                self.assertEqual(self.messages, "")
+
+    def test_an_excluded_directory_given_among_others_is_named(self):
+        """`code-assembler *` must not take venv/."""
+        self.write("p/build/a.py", "p/venv/a.py")
+        os.chdir(self.w / "p")
+        self.assertEqual(self.keys("build", "src", "venv/"), ["src/a.py", "src/d/b.py"])
+        self.assertIn('"build" excluded by the pattern "build"', self.messages)
+        self.assertIn('"venv/" excluded by the pattern "venv"', self.messages)
+
+    def test_a_file_given_by_its_path_is_never_excluded(self):
+        self.write("p/build/a.py")
+        os.chdir(self.w / "p")
+        self.assertEqual(self.keys("build/a.py"), ["build/a.py"])
+
+    def test_a_pattern_with_a_slash_is_compared_with_the_whole_path(self):
+        self.write("p/src/generated/g.py")
+        os.chdir(self.w / "p")
+        kept = ["src/a.py", "src/d/b.py"]
+        absolute = self.w / "p" / "src"
+        for path, pattern in (
+            ("src", "src/generated"), ("src", "src/generated/"), (".", "src/generated"),
+            (absolute, "src/generated"), (absolute, "p/src/generated"),
+            (absolute, absolute / "generated"),
+        ):
+            with self.subTest(path=path, pattern=pattern):
+                self.assertEqual(self.keys(path, exclude=[pattern]), kept)
+
+    def test_the_current_directory_is_not_a_hidden_one(self):
+        """`.` was excluded by the pattern `.*`, and the snapshot was empty."""
+        self.write("p/.hidden/a.py")
+        os.chdir(self.w / "p")
+        self.assertEqual(self.keys(".", exclude=[".*"]), ["src/a.py", "src/d/b.py"])
+        self.assertEqual(self.keys("../p", exclude=[".*"]), ["src/a.py", "src/d/b.py"])
+
+    def test_a_readme_follows_the_same_rule(self):
+        self.write("build/q/a.py")
+        (self.w / "build" / "q" / "README.md").write_text("Shown.\n", encoding="utf-8")
+        os.chdir(self.w)
+        self.assertIn("Shown.", self.assemble("build/q"))
 
 
 class TestRefusedPaths(unittest.TestCase):

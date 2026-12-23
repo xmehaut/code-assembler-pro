@@ -54,6 +54,8 @@ class CodebaseAssembler:
         self.formatter = MarkdownFormatter()
         self._seen: Set[str] = set()
         self._walk_from(os.curdir)
+        self._not_used: Dict[str, str] = {}  # {path given: why it is not used}
+        self._excluded_names: List[str] = []
 
         # Compression (v4.5) — initialised once so parsers load a single time
         self.compressor = None
@@ -90,12 +92,51 @@ class CodebaseAssembler:
         self._seen.add(key)
         return True
 
-    def _collect_all_files(self) -> Set[str]:
+    def _excluded_by(self, path: str) -> Optional[str]:
+        """
+        The pattern that excludes a file or directory met in the walk, or None.
+        The directories above it were compared when they were met. Those above
+        a path given by the user never are.
+        """
+        return should_exclude(path, self.config.exclude_patterns, above=os.path.dirname(path))
+
+    def _paths_to_walk(self) -> List[str]:
+        """The paths given, without those that are missing or excluded. A file
+        given by its own path is never excluded."""
+        paths = []
+        for given in self.config.paths:
+            path = str(Path(given)) if given else given
+            if not os.path.exists(path):
+                self._not_used[given] = "not found"
+                self.stats.missing_paths.append(file_key(path_from_here(path)) if path else '""')
+            elif os.path.isdir(path) and (pattern := self._excluded_by(path)):
+                self._not_used[given] = f'excluded by the pattern "{pattern}"'
+            else:
+                paths.append(path)
+        return paths
+
+    def _why_nothing(self) -> str:
+        """Why there is no file to assemble, with the paths as they were given."""
+        walked = [path for path in self.config.paths if path not in self._not_used]
+
+        def some(items: List[str]) -> str:
+            return ", ".join(items[:5]) + (f" and {len(items) - 5} more" if len(items) > 5 else "")
+
+        reasons = [f'"{path}" {reason}' for path, reason in self._not_used.items()]
+        if self.stats.skipped_files:
+            reasons.append(f"left out: {some(self.stats.skipped_files)}")
+        elif walked:
+            reason = (f"no {some(self.config.extensions + self.config.exact_filenames)} file in "
+                      + some([f'"{path}"' for path in walked]))
+            if self._excluded_names:
+                reason += f" (excluded: {some(self._excluded_names)})"
+            reasons.append(reason)
+        return f"No file to assemble, so nothing was written: {'; '.join(reasons)}"
+
+    def _collect_all_files(self, paths: List[str]) -> Set[str]:
         """Collect all candidate files without processing them."""
         result: Set[str] = set()
-        for path in self.config.paths:
-            if not os.path.exists(path):
-                continue
+        for path in paths:
             self._walk_from(path)
             if os.path.isfile(path):
                 if self._matches_file(Path(path)):
@@ -106,12 +147,9 @@ class CodebaseAssembler:
 
     def _collect_dir(self, dir_path: str, result: Set[str]) -> None:
         """Recursively traverse a directory to collect file paths."""
-        current = Path(dir_path)
-        if should_exclude(str(current), self.config.exclude_patterns):
-            return
         try:
-            for item in sorted(current.iterdir(), key=lambda p: p.name.lower()):
-                if should_exclude(str(item), self.config.exclude_patterns):
+            for item in sorted(Path(dir_path).iterdir(), key=lambda p: p.name.lower()):
+                if self._excluded_by(str(item)):
                     continue
                 if item.is_file() and self._matches_file(item):
                     result.add(os.path.abspath(self._path_from_here(str(item))))
@@ -237,7 +275,7 @@ class CodebaseAssembler:
         """Process README file if it exists in the directory for context."""
         for readme_name in README_FILENAMES:
             readme_path = os.path.join(dir_path, readme_name)
-            if os.path.exists(readme_path) and not should_exclude(readme_path, self.config.exclude_patterns):
+            if os.path.exists(readme_path) and not self._excluded_by(readme_path):
                 try:
                     source = read_context(readme_path)
                 except OSError:
@@ -252,9 +290,6 @@ class CodebaseAssembler:
     def process_directory(self, dir_path: str, depth: int = 0) -> None:
         """Process a directory recursively."""
         current_path = Path(dir_path)
-        if should_exclude(str(current_path), self.config.exclude_patterns):
-            return
-
         if self.config.show_progress:
             print(f"{'  ' * depth}{EMOJI['folder']} {current_path.name}")
 
@@ -264,7 +299,11 @@ class CodebaseAssembler:
 
             items = sorted(current_path.iterdir(), key=lambda p: p.name.lower())
             for item in items:
-                if should_exclude(str(item), self.config.exclude_patterns):
+                if self._excluded_by(str(item)):
+                    if item.is_dir():
+                        self._excluded_names.append(f"{item.name}/")
+                    elif self._matches_file(item):
+                        self._excluded_names.append(item.name)
                     continue
                 if item.is_file() and self._matches_file(item):
                     self.process_file(str(item), depth)
@@ -276,13 +315,22 @@ class CodebaseAssembler:
             self.stats.skip_file(self._key(str(current_path)), "permission denied")
 
     def assemble(self) -> str:
-        """Assemble the complete codebase into a single Markdown string."""
+        """
+        Assemble the complete codebase into a single Markdown string.
+
+        Raises ValueError if there is no file to assemble: an empty snapshot is
+        the sign of a mistake, and must not replace a good one. An empty delta
+        is a result, as long as one of the paths exists.
+        """
         delta_summary = ""
+        paths = self._paths_to_walk()
+        if len(self.stats.missing_paths) == len(self.config.paths):
+            raise ValueError(self._why_nothing())
         if self.since is not None:
             if not os.path.isfile(self.since):
                 raise FileNotFoundError(f"--since: snapshot not found: {self.since}")
             from .delta import compute_delta, format_delta_summary
-            all_files = self._collect_all_files()
+            all_files = self._collect_all_files(paths)
             # One read of the snapshot: compute_delta may hash every file,
             # and warns on stderr when it has to guess.
             delta = compute_delta(self.since, all_files)
@@ -299,9 +347,7 @@ class CodebaseAssembler:
             compress_info = f" (compress={self.config.compress_level})" if self.config.compress else ""
             print(f"\n{EMOJI['rocket']} Starting assembly{compress_info}...\n")
 
-        for path in self.config.paths:
-            if not os.path.exists(path):
-                continue
+        for path in paths:
             self._walk_from(path)
             if os.path.isfile(path):
                 if self._matches_file(Path(path)):
@@ -322,13 +368,16 @@ class CodebaseAssembler:
                 # visually identical TOC entries, even though the real
                 # metadata manifest and each file's own content header
                 # always kept the full, correct, distinguishing path.
-                if should_exclude(str(Path(path)), self.config.exclude_patterns):
-                    continue
                 if not self._is_new(path):
                     continue
                 self.content_buffer.append(self.formatter.format_directory_header(path, 0))
                 self.toc_entries.append(FileEntry(path=path, type='dir', depth=0))
                 self.process_directory(path, depth=1)
+
+        if self.since is None and self.stats.total_files == 0:
+            raise ValueError(self._why_nothing())
+        for path, reason in self._not_used.items():
+            warn(f'"{path}" {reason}.')
 
         full_content = "".join(self.content_buffer)
         self.stats.total_chars = len(full_content)
@@ -464,12 +513,9 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         module_config = dict(module_config)  # don't mutate the resolved dict
         try:
             paths = module_config.pop("paths")
-            # assemble_codebase() itself does not raise on a missing path —
-            # it silently walks nothing and produces a near-empty snapshot.
-            # That's tolerable for a single, deliberate invocation, but
-            # wrong for a batch: §10 explicitly names "bad path" as an
-            # expected per-module failure, so it must actually surface as
-            # one rather than silently succeed with 0 files.
+            # assemble_codebase() only warns about a missing path if another
+            # one exists. In a batch, §10 makes any missing path a failure of
+            # its module.
             missing = [p for p in paths if not Path(p).exists()]
             if missing:
                 raise FileNotFoundError(f"path(s) not found: {', '.join(missing)}")

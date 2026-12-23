@@ -167,6 +167,7 @@ class MarkdownFormatter:
             "max_depth": stats.max_depth,
             "paths": config.paths,
             "exclude_patterns": config.exclude_patterns[:10],
+            "missing_paths": stats.missing_paths,
             "skipped_files": stats.skipped_files,
             "doubtful_files": stats.doubtful_files,
         }
