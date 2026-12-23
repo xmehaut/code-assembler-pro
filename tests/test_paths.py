@@ -24,7 +24,7 @@ from code_assembler.paths import (
     file_key, path_on_drive, reason_to_refuse, without_common_climb,
 )
 from code_assembler.rebuilder import CodebaseRebuilder
-from code_assembler.snapshot import find_metadata
+from code_assembler.snapshot import find_metadata, metadata_check
 
 
 class TestFileKey(unittest.TestCase):
@@ -499,6 +499,7 @@ class TestRefusedPaths(unittest.TestCase):
         metadata = {"files": {path: "" for path in paths}}
         if formats:
             metadata.update(hashes={path: "" for path in paths}, formats={})
+            metadata["check"] = metadata_check(metadata)
         snapshot = self.tmp / "snapshot.md"
         snapshot.write_text(
             f"{blocks}\n<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->", encoding="utf-8")

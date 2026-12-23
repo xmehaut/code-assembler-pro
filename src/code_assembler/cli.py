@@ -210,7 +210,9 @@ def main() -> None:
             if rebuilder.unused:
                 print(f"{EMOJI['error']} {len(rebuilder.unused)} code block(s) not used: "
                       "see the messages above.")
-            if rebuilder.missing != 0 or rebuilder.unused:
+            if rebuilder.altered:
+                print(f"{EMOJI['error']} The metadata block was changed: see the messages above.")
+            if rebuilder.missing != 0 or rebuilder.unused or rebuilder.altered:
                 sys.exit(1)
             return
 

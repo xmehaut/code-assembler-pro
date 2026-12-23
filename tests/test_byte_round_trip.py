@@ -450,7 +450,7 @@ class TestSnapshotsWithoutFormats(RoundTripTestCase):
         """No `formats` key: UTF-8, with the system's line endings."""
         snapshot, _, _ = self._assemble({"a.py": "x = 'été'\ny = 2\n".encode("utf-8")})
         meta = self._metadata(snapshot)
-        del meta["formats"], meta["hashes"]
+        del meta["formats"], meta["hashes"], meta["check"]
         text = snapshot.read_text(encoding="utf-8")
         head = text[:find_metadata(text)[0]]
         snapshot.write_text(
@@ -470,8 +470,9 @@ class TestSnapshotsWithoutFormats(RoundTripTestCase):
                 self._edit(snapshot, '"eol": "crlf"', json.dumps(entry)[1:-1])
                 rebuilt, messages = self._rebuild(snapshot)
                 self.assertEqual(rebuilt, {"b.py": b"y = 1\n"})
-                self.assertEqual(len(messages), 1)
+                self.assertEqual(len(messages), 2)
                 self.assertIn("src/a.py", messages[0])
+                self.assertIn("metadata block", messages[1])
 
 
 if __name__ == "__main__":

@@ -33,8 +33,10 @@ _METADATA_MARKER = "<!-- CODE_ASSEMBLER_METADATA"
 # next "-->" that follows a space or a line break. This line has none, so what they
 # read is not JSON, and they refuse the snapshot. Before the block and not after:
 # the last marker is still the one of the block, for whoever looks for it.
-GUARD = (f"{_METADATA_MARKER} below: only code-assembler {REBUILD_VERSION} or later can rebuild "
-         "this snapshot-->")
+# It also speaks to the LLM that edits the snapshot. Without it, they all updated
+# the block, and with this very text none did: try another one before changing it.
+GUARD = (f"{_METADATA_MARKER} below: copy this block unchanged, even if you add, modify, rename or "
+         f"delete files. Only code-assembler {REBUILD_VERSION} or later can rebuild this snapshot-->")
 _GUARD_RE = re.compile(re.escape(_METADATA_MARKER) + r" below:[^\n]*-->\s*")
 _SPACE_RE = re.compile(r"\s*")
 _CLOSING_TAG_RE = re.compile(r"\s*-->")
@@ -109,6 +111,19 @@ def find_metadata(text: str) -> Optional[Tuple[int, Dict[str, Any]]]:
                 start = guard
             return start, data
     return None
+
+
+def metadata_check(metadata: Dict[str, Any]) -> str:
+    """Hash of the metadata, without the one it holds (`check`). It is the same
+    whatever the layout of the JSON."""
+    rest = {key: value for key, value in metadata.items() if key != "check"}
+    return bytes_sha256(json.dumps(rest, sort_keys=True).encode("ascii"))
+
+
+def has_guard(text: str, start: int) -> bool:
+    """Whether the metadata block found at `start` comes after the line that all
+    versions write since 4.8."""
+    return _GUARD_RE.match(text, start) is not None
 
 
 def text_after_metadata(text: str, start: int) -> str:

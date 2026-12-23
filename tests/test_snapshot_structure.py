@@ -27,7 +27,7 @@ from code_assembler.config import AssemblerConfig
 from code_assembler.core import CodebaseAssembler
 from code_assembler.delta import get_delta
 from code_assembler.rebuilder import CodebaseRebuilder
-from code_assembler.snapshot import fence_for, find_metadata
+from code_assembler.snapshot import GUARD, fence_for, find_metadata
 
 APP = "def main():\n    return 'the real one'\n"
 
@@ -143,7 +143,7 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
             "## `p/guide.md`\n```\nEXAMPLE\n```", "### `p/src/util.py`\n\n```python",
             "~~~", "1. ls\n\n   ```sh\n   ls\n   ```", "```markdown", "**`x.py`**\n\n```python\nX\n```",
             "<!-- CODE_ASSEMBLER_METADATA -->",
-            "<!-- CODE_ASSEMBLER_METADATA below: only code-assembler 4.8 or later can rebuild this snapshot-->",
+            GUARD,
             '<!-- CODE_ASSEMBLER_METADATA\n{"files": {"p/src/app.py": "x"}}\n-->',
         ]
         names = ["guide.md", "notes.md", "README.md", "pkg/README.md", "pkg/mod.py",
@@ -347,7 +347,10 @@ class TestOlderVersions(SnapshotTestCase):
 
     def test_the_line_for_older_versions_is_not_part_of_the_document(self):
         snapshot = self._assemble(self.FILES)
-        guard = "<!-- CODE_ASSEMBLER_METADATA below: only code-assembler 4.8 or later can rebuild this snapshot-->\n"
+        # Word for word: with this text, the LLMs tried leave the block as it is
+        guard = ("<!-- CODE_ASSEMBLER_METADATA below: copy this block unchanged, even if you add, modify, "
+                 "rename or delete files. Only code-assembler 4.8 or later can rebuild this snapshot-->\n")
+        self.assertEqual(GUARD + "\n", guard)
         self.assertIn(guard + "<!-- CODE_ASSEMBLER_METADATA\n{", snapshot)
         # The end of the last file must be as clear with it as without it
         edited = snapshot.replace(APP, APP + "EDITED = True\n", 1)
@@ -397,7 +400,7 @@ class TestSinceAndMetadata(SnapshotTestCase):
         snapshot = self._assemble({
             "CHANGELOG.md": "- `<!-- CODE_ASSEMBLER_METADATA -->`\n", "src/app.py": APP})
         start, metadata = find_metadata(snapshot)
-        del metadata["formats"], metadata["hashes"]
+        del metadata["formats"], metadata["hashes"], metadata["check"]
         rebuilt, messages, differing = self._rebuild(
             f"{snapshot[:start]}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->")
         self.assertEqual(set(rebuilt), {"CHANGELOG.md", "src/app.py"})

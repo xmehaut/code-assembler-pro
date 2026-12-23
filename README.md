@@ -120,7 +120,9 @@ So after a renaming or a deletion, the exit code is 1 by design: check that the 
 
 **Any other code block that your LLM added is reported**, with its line number and exit code 1: `--rebuild` doesn't guess. It may be a new file whose heading isn't exactly as expected, such as ``### `src/new.py` (new file)``: correct the heading, and run the command again. Or it may be a command in the comments of your LLM: then there is nothing to do.
 
-In a snapshot made by 4.7 or earlier, neither new files nor these blocks are recognized.
+**The metadata block at the end of the snapshot must come back unchanged.** It is the list of the files to expect. The snapshot asks your LLM to leave it as it is, but some update it all the same: `--rebuild` then says so and exits with code 1, because it can't name a file that was forgotten and taken out of the list. The files are written. Compare them with the original project.
+
+In a snapshot made by 4.7 or earlier, neither new files, nor these blocks, nor a change of the metadata are recognized.
 
 **Rebuild a snapshot with the version that made it, or a later one.** 4.7.1 and earlier refuse the snapshots made since 4.8 ("No valid metadata found").
 
@@ -171,7 +173,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing, or if a code block was not used) |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing, if a code block was not used, or if the metadata block was changed) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |

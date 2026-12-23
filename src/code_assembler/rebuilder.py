@@ -14,7 +14,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from .file_io import encode_source, has_lost_invalid_bytes, is_guess
 from .paths import reason_to_refuse, without_common_climb
 from .snapshot import (
-    FoundContent, SnapshotReader, UnusedBlock, find_metadata, frontmatter_int, text_after_metadata)
+    FoundContent, SnapshotReader, UnusedBlock, find_metadata, frontmatter_int, has_guard,
+    metadata_check, text_after_metadata)
 from .utils import bytes_sha256
 
 # Matches only the exact, static last line core.py appends when it
@@ -51,6 +52,8 @@ class CodebaseRebuilder:
         # Code blocks that are in no file, and were not there at the assembly:
         # a file added with another heading than the one expected, maybe
         self.unused: List[UnusedBlock] = []
+        # The metadata block is not the one that was written at the assembly
+        self.altered = False
         self._written: Dict[Tuple[int, int], str] = {}
 
     def _extract_metadata(self) -> bool:
@@ -69,6 +72,14 @@ class CodebaseRebuilder:
         if found is None:
             return False
         self._metadata_start, self.metadata = found
+        # 4.7 wrote none of these. An LLM may have taken one out: without
+        # `formats`, the snapshot would be read as if 4.7 had made it.
+        if ("check" in self.metadata or "formats" in self.metadata
+                or has_guard(self.md_content, self._metadata_start)):
+            self.altered = self.metadata.get("check") != metadata_check(self.metadata)
+            for key in ("formats", "hashes"):
+                if not isinstance(self.metadata.get(key), dict):
+                    self.metadata[key] = {}
         return True
 
     def _read_contents(self) -> Tuple[Dict[str, FoundContent], Dict[str, FoundContent]]:
@@ -77,7 +88,7 @@ class CodebaseRebuilder:
         paths = list(self.metadata["files"])
         formats = self.metadata.get("formats")
         hashes = self.metadata.get("hashes")
-        if not isinstance(formats, dict) or not isinstance(hashes, dict):
+        if formats is None:
             # Made by 4.7 or earlier: the fence around a file is always
             # three backticks, and can't be told from those in its content.
             # Nor can a file added since be told from an example.
@@ -280,6 +291,7 @@ class CodebaseRebuilder:
         """
         self.missing = None
         self.unused = []
+        self.altered = False
         if not self._extract_metadata():
             return 0, ["No valid metadata found in the Markdown file. Rebuild impossible."]
 
@@ -378,4 +390,9 @@ class CodebaseRebuilder:
                 + (": some are missing." if formats is not None else
                    ": some are missing, or were assembled twice."))
         self.missing = max(announced, expected) - created_count
+        if self.altered:
+            errors.append(
+                "The metadata block at the end of the snapshot was changed since the assembly. "
+                "If files were removed from its list, they can't be named here: compare with the "
+                "original snapshot.")
         return created_count, errors

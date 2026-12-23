@@ -78,7 +78,10 @@ block to a file surrounded by three backticks, use four around the file.
 - **To rename a file**, change the path in its heading.
 - **To delete a file**, remove its heading and its block.
 
-Leave the metadata block as it is in the three cases. `--rebuild` writes the
+**Copy the metadata block unchanged in the three cases**, without updating its
+list of files. It tells `--rebuild` which files to expect, and holds its own
+hash (`check`): if the block was changed, `--rebuild` can't name a file that is
+missing, so it says so and exits with code 1. Otherwise, `--rebuild` writes the
 new files and says so. It reports a renamed or deleted file as missing, with
 exit code 1: that is expected, so say in your answer which files you renamed
 or deleted.
@@ -256,6 +259,11 @@ tool's own markers in prose):
   refuse it. A version can't read what comes after it: if you change the
   format, raise `REBUILD_VERSION`, and make sure that the versions in between
   refuse the new snapshots.
+- LLMs update the metadata block when they change files, and may drop a key
+  from it. `check`, the hash of the rest of the block, tells. A snapshot is
+  read as one of 4.7 only if it has neither `check`, nor `formats`, nor the
+  `GUARD` line. That line also asks the LLM to copy the block unchanged: its
+  text was tried with real models, so try again if you change it.
 - The truncation-warning check used to do a bare `"[TRUNCATED]" in content`
   substring search. `core.py`, `rebuilder.py`, and the test suite all
   legitimately contain that string without ever being truncated. Now

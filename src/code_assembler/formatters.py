@@ -16,7 +16,7 @@ from jinja2 import Environment, FileSystemLoader
 from .config import FileEntry, CodebaseStats, AssemblerConfig
 from .constants import LANGUAGE_MAP, EMOJI, REBUILD_VERSION, REPO_URL, __version__
 from .paths import file_key
-from .snapshot import GUARD, fence_for
+from .snapshot import GUARD, fence_for, metadata_check
 from .utils import slugify_path, format_file_size, format_number, file_sha256
 
 
@@ -288,6 +288,9 @@ class MarkdownFormatter:
         `quoted`, `copies` and `blocks` are about the examples in the READMEs
         shown for context, which are not fenced: see snapshot.SnapshotReader.read.
         They are only there when needed.
+
+        `check` is the hash of all the rest: an LLM may take a file it forgot
+        out of the list, and nothing else would tell.
         """
         meta_files = {}
         meta_hashes = {}
@@ -315,6 +318,7 @@ class MarkdownFormatter:
             metadata["copies"] = copies
         if blocks:
             metadata["blocks"] = " ".join(blocks)  # there may be hundreds of them
+        metadata["check"] = metadata_check(metadata)
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers
         # indent=2 makes it readable for debugging in raw text mode
