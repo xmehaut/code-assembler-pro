@@ -20,9 +20,10 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate, chain, islice
-from typing import Any, Callable, Container, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Container, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from .constants import REBUILD_VERSION
+from .utils import bytes_sha256
 
 _METADATA_MARKER = "<!-- CODE_ASSEMBLER_METADATA"
 
@@ -36,6 +37,7 @@ GUARD = (f"{_METADATA_MARKER} below: only code-assembler {REBUILD_VERSION} or la
          "this snapshot-->")
 _GUARD_RE = re.compile(re.escape(_METADATA_MARKER) + r" below:[^\n]*-->\s*")
 _SPACE_RE = re.compile(r"\s*")
+_CLOSING_TAG_RE = re.compile(r"\s*-->")
 
 _FENCE_IN_CONTENT_RE = re.compile(r"^[ \t]*(`{3,})", re.MULTILINE)
 
@@ -47,6 +49,12 @@ _README_CONTEXT_RE = re.compile(r"^#+[ \t]+README context[ \t]*$", re.MULTILINE 
 _DIRECTORY_RE = re.compile(r"#+ `[^`\n]+/`[ \t]*$", re.MULTILINE)
 _RULE_RE = re.compile(r"^---[ \t]*$", re.MULTILINE)
 _FRONTMATTER_RE = re.compile(r"\s*---\n.*?\n---$", re.DOTALL | re.MULTILINE)
+_DOCUMENT_START_RE = re.compile(r"^(?:---\n\w+: |# Consolidated Codebase$)", re.MULTILINE)
+
+# Any fence: in a list, it is indented, and it may be made of tildes. What
+# follows it is the language, if it opens a block.
+_FENCE_RE = re.compile(r"^[ \t]*(?:(`{3,})([^`\n]*)|(~{3,})([^\n]*))$", re.MULTILINE)
+_MARKDOWN_RE = re.compile(r"[`~] *(?:markdown|md)\b", re.IGNORECASE)
 
 
 def fence_for(content: str) -> str:
@@ -103,12 +111,45 @@ def find_metadata(text: str) -> Optional[Tuple[int, Dict[str, Any]]]:
     return None
 
 
+def text_after_metadata(text: str, start: int) -> str:
+    """
+    What follows the metadata block found at `start`: an LLM may add files there
+    too. With as many line breaks before it as the block has, so that a line
+    keeps its number once the block is removed.
+    """
+    body = text.index("{", start)
+    _, end = json.JSONDecoder().raw_decode(text, body)
+    closing = _CLOSING_TAG_RE.match(text, end)
+    end = closing.end() if closing else end
+    return "\n" * text.count("\n", start, end) + text[end:]
+
+
 @dataclass(frozen=True)
 class _Header:
     path: str
     start: int
     content_start: int
     fence: int  # number of backticks
+
+
+@dataclass(frozen=True)
+class _Fence:
+    start: int
+    end: int
+    marks: str
+    opens: bool  # has a language, or is the one of a header: it never closes a block
+
+
+@dataclass(frozen=True)
+class UnusedBlock:
+    """
+    A code block that is in no file, and was not there when the snapshot was
+    made. `title` is the line before it, or its own first line. `path` is the one
+    of its header, if it has one: the file was found elsewhere.
+    """
+    line: int
+    title: str
+    path: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -140,27 +181,93 @@ class SnapshotReader:
 
     A header that is in no file, with a path that is not one of the snapshot, is
     a file added since (`new`), unless it was already there when the snapshot
-    was made: a README shown for context may hold one (`quoted`).
+    was made: a README shown for context may hold one (`quoted`). Same thing for
+    any other code block that is in no file (`blocks`): one that was not there is
+    a file added without the right heading, maybe (`unused`).
     """
 
-    def __init__(self, document: str, is_original: Callable[[str, str], bool]):
-        """`document` is the snapshot without its metadata block."""
-        self._text = document
+    def __init__(self, document: str, is_original: Callable[[str, str], bool], after: str = ""):
+        """`document` is the snapshot up to its metadata block. `after` is what
+        follows the block: see `text_after_metadata`."""
+        self._text = text = document + after
+        self._document_end = len(document)
         self._is_original = is_original
         self._headers = [
             _Header(_normalize(m.group(1)), m.start(), m.end(), len(m.group(2)))
-            for m in _HEADER_RE.finditer(document)
+            for m in _HEADER_RE.finditer(text)
         ]
-        self._readmes = [m.start() for m in _README_CONTEXT_RE.finditer(document)]
+        self._readmes = [m.start() for m in _README_CONTEXT_RE.finditer(text)]
         self._headings = sorted([h.start for h in self._headers] + self._readmes)
         self._originals: Dict[Tuple[str, _Header], Optional[str]] = {}
         self._copies: Dict[str, int] = {}
         self._intact = _Spans()
         self._read_in_order({})
         self._not_intact: List[_Header] = []  # headers of modified and new files
+        self._files: Dict[int, int] = {}  # where they are, fences included: {end: start}
+        self._by_fence = {self._fence_line(header): header for header in self._headers}
+        self._fences = self._find_fences()
+        self._around: Set[int] = set()  # fences around the snapshot, or around files added to it
+        if beginning := _DOCUMENT_START_RE.search(text):
+            for fence, closing in _code_blocks(self._fences_between(0, beginning.start())):
+                if not closing and not text[fence.end:beginning.start()].strip():
+                    self._skip_around(fence, self._document_end)
         self.quoted: List[str] = []
         self.copies: Dict[str, int] = {}
+        self.blocks: List[str] = []
         self.new: Dict[str, FoundContent] = {}
+        self.unused: List[UnusedBlock] = []
+
+    def _find_fences(self) -> List[_Fence]:
+        return [
+            _Fence(m.start(), m.end(), m.group(1) or m.group(3),
+                   bool((m.group(2) or m.group(4) or "").strip()) or m.start() in self._by_fence)
+            for m in _FENCE_RE.finditer(self._text)]
+
+    def _fences_between(self, start: int, end: int) -> List[_Fence]:
+        """Without those `_around` the snapshot or a file."""
+        first, last = (bisect_left(self._fences, p, key=lambda f: f.start) for p in (start, end))
+        return [f for f in self._fences[first:last] if f.start not in self._around]
+
+    def _fence_line(self, header: _Header) -> int:
+        return self._text.rfind("\n", 0, header.content_start - 1) + 1
+
+    def _line_before(self, position: int) -> Tuple[int, int]:
+        """The last one that is not blank, before the line at `position`."""
+        end = position - 1
+        while end > 0:
+            start = self._text.rfind("\n", 0, end) + 1
+            if self._text[start:end].strip():
+                return start, end
+            end = start - 1
+        return 0, 0
+
+    def _skip_around(self, fence: _Fence, after: int) -> None:
+        """An LLM may give the snapshot, or a file added to it, in a code block.
+        This fence is then not the one of a lost block, nor is the one that
+        closes it, to be found after `after`."""
+        closings = _unmatched(self._fences_between(after, self._end_after(after)), fence.marks)
+        self._around.update(f.start for f in chain([fence], islice(closings, 1)))
+
+    def _find_around(self, position: int) -> None:
+        """See `_skip_around`, for the file at `position`."""
+        line, end = self._line_before(position)
+        fences = self._fences_between(line, end)
+        if not fences or line in self._by_fence or end in self._files:
+            return
+        if not _MARKDOWN_RE.search(self._text, line, end):
+            # It may be the end of the block before
+            start = max(chain([0], (end for end in self._files if end <= position)))
+            if start <= self._document_end < position:
+                start = self._document_end
+            *_, (opening, closing) = _code_blocks(self._fences_between(start, position))
+            if closing or opening != fences[0]:
+                return
+        self._skip_around(fences[0], position)
+
+    def _end_after(self, position: int) -> int:
+        """End of the document, or of what follows its metadata block: nothing
+        goes from one to the other."""
+        return self._document_end if position < self._document_end else len(self._text)
 
     def _read_in_order(self, intact: Dict[_Header, str], files: Container[str] = ()) -> None:
         """
@@ -185,6 +292,7 @@ class SnapshotReader:
                 continue
             i = bisect_left(readmes, header.start) - 1
             in_readme = (not inside and i >= 0 and readmes[i] >= position
+                         and self._end_after(readmes[i]) > header.start
                          and not _RULE_RE.search(self._text, readmes[i], header.start))
             if header in intact:
                 position, last = header.content_start + len(intact[header]) + 1, header
@@ -196,7 +304,7 @@ class SnapshotReader:
 
     def read(
             self, paths: List[str], quoted: Optional[List[str]] = None,
-            copies: Optional[Dict[str, int]] = None,
+            copies: Optional[Dict[str, int]] = None, blocks: Iterable[str] = (),
     ) -> Dict[str, FoundContent]:
         """
         Content of each file. Those that were not modified are looked for
@@ -207,7 +315,8 @@ class SnapshotReader:
         - `quoted`, the paths of the headers that are in no file and are not the
           one of a file. The others are those of files added since (`new`);
         - `copies`, the number of blocks that hold the original content of a
-          file, when it is not one: a README may show it word for word.
+          file, when it is not one: a README may show it word for word;
+        - `blocks`, the digests of the code blocks that are in no file.
         """
         originals = self._find_originals(paths)
         if quoted is None:
@@ -226,6 +335,13 @@ class SnapshotReader:
         found = {path: FoundContent(content, intact=True)
                  for path, (_, content) in originals.items()}
         own = {header for header, _ in originals.values()}
+        for path, (header, content) in originals.items():
+            # The first one after an original content, that it can't close
+            closing = _closing_re(header.fence).search(
+                self._text, header.content_start + len(content))
+            self._files[closing.end()] = header.start
+            if path in self.copies:  # which one is the file is known once it is modified
+                self.blocks.append(self._digest(self._fence_line(header), closing.end()))
         before = Counter(quoted or [])
 
         candidates = Counter(
@@ -244,14 +360,18 @@ class SnapshotReader:
         by_path: Dict[str, List[_Header]] = {}
         for header in self._not_intact:
             by_path.setdefault(header.path, []).append(header)
-        blocks = []
         for path in paths:
             if path not in found:
                 headers = [header for header in by_path.get(_normalize(path), [])
                            if self._original_content(path, header) is None]
-                found[path], block = self._modified_content(headers, added)
-                blocks += block
-        self._read_new(added, blocks)
+                found[path] = self._modified_content(headers, added)
+        self._read_new(added)
+        if quoted is None:
+            self.blocks += [digest for _, digest in self._read_outside()]
+        else:
+            self._find_unused(Counter(blocks), {
+                _normalize(path) for path, content in chain(found.items(), self.new.items())
+                if content.text is None})
         return found
 
     def _find_originals(self, paths: List[str]) -> Dict[str, Tuple[_Header, str]]:
@@ -330,20 +450,62 @@ class SnapshotReader:
                 self.new[path] = FoundContent(None, "Several blocks have this path")
         return added
 
-    def _read_new(self, added: Dict[str, List[_Header]], blocks: List[Tuple[int, int]]) -> None:
-        """Content of the files added, except those that ended up in one of the
-        `blocks`: see the warning given with it."""
+    def _read_new(self, added: Dict[str, List[_Header]]) -> None:
+        """Content of the files added, except those that ended up in another
+        file: see the warning given with it."""
         for path, headers in added.items():
-            in_blocks = _Spans(blocks)
-            if path not in self.new and not in_blocks.contain(headers[0].start):
-                self.new[path], block = self._block(headers[0], added)
-                blocks += block
+            start = headers[0].start
+            if path not in self.new and not any(
+                    first < start < end for end, first in self._files.items()):
+                self.new[path] = self._block(headers[0], added)
+
+    def _read_outside(self) -> Iterator[Tuple[_Fence, str]]:
+        """The code blocks that are in no file, and their digests."""
+        for start in self._files.values():
+            self._find_around(start)
+        position = 0
+        ends = {end: end for end in (self._document_end, len(self._text))}
+        for start, end in sorted((start, end) for end, start in (ends | self._files).items()):
+            for opening, closing in _code_blocks(self._fences_between(position, start)):
+                last = closing.end if closing else start
+                if closing or self._text[opening.end:last].strip():
+                    yield opening, self._digest(opening.start, last, position)
+            position = max(position, end)
+
+    def _find_unused(self, before: Dict[str, int], told: Container[str]) -> None:
+        """
+        The code blocks that were not there `before`: maybe files added by an
+        LLM, with another heading than the one expected. Those that have the
+        path of a file not found are `told` already.
+        """
+        for opening, digest in self._read_outside():
+            header = self._by_fence.get(opening.start)
+            if before[digest]:
+                before[digest] -= 1
+            elif header is None or header.path not in told:
+                line, end = self._line_before(opening.start)
+                if line in self._around or self._fences_between(line, end) or not end:
+                    line, end = opening.start, opening.end
+                self.unused.append(UnusedBlock(
+                    self._text.count("\n", 0, opening.start) + 1, self._text[line:end].strip(),
+                    header.path if header else None))
+
+    def _digest(self, start: int, end: int, after: int = 0) -> str:
+        """Of a code block and the line before it, if it is `after` the last
+        file. Short, because an LLM reads the metadata too."""
+        line, end_of_line = self._line_before(start)
+        lines = [self._text[line:end_of_line] if line >= after else ""]
+        lines += self._text[start:end].rstrip().split("\n")
+        return bytes_sha256("\n".join(map(str.rstrip, lines)).encode("utf-8", "replace"))[-8:]
 
     def _first_closing(self, header: _Header) -> Optional["re.Match[str]"]:
-        return _closing_re(header.fence).search(self._text, header.content_start)
+        return _closing_re(header.fence).search(
+            self._text, header.content_start, self._end_after(header.start))
 
     def _closings(self, header: _Header, end: int) -> List["re.Match[str]"]:
-        return list(_closing_re(header.fence).finditer(self._text, header.content_start, end))
+        return [closing for closing in _closing_re(header.fence).finditer(
+                    self._text, header.content_start, end)
+                if closing.start() not in self._around]
 
     def _original_content(self, path: str, header: _Header) -> Optional[str]:
         if (path, header) not in self._originals:
@@ -359,7 +521,7 @@ class SnapshotReader:
         content = self._content(header, first)
         if self._is_original(path, content):
             return content
-        next_heading = _next_in(self._headings, header.start, len(self._text))
+        next_heading = _next_in(self._headings, header.start, self._end_after(header.start))
         for last in self._closings(header, next_heading)[1:][-1:]:
             content = self._content(header, last)
             if self._is_original(path, content):
@@ -367,13 +529,9 @@ class SnapshotReader:
         return None
 
     def _modified_content(
-            self, headers: List[_Header], added: Dict[str, List[_Header]],
-    ) -> Tuple[FoundContent, List[Tuple[int, int]]]:
-        """
-        The content of a file that is not the original one: modified since,
-        truncated, compressed, or with mixed line endings. Then the part of the
-        document it was read from, if any.
-        """
+            self, headers: List[_Header], added: Dict[str, List[_Header]]) -> FoundContent:
+        """The content of a file that is not the original one: modified since,
+        truncated, compressed, or with mixed line endings."""
         own = []
         for header in headers:
             enclosing = self._inside.get(header)
@@ -385,21 +543,31 @@ class SnapshotReader:
                 continue  # within a longer fence, it can only be content
             own.append(header)
         if not own:
-            return FoundContent(None, "Content not found"), []
+            return FoundContent(None, "Content not found")
+        # After the metadata, an LLM may show again what it changed: see `unused`
+        own = [h for h in own if h.start < self._document_end] or own
         if len(own) > 1 or own[0] in self._inside:
             return FoundContent(None, (
-                "Modified, and can't be told from an example quoting it in another file")), []
+                "Modified, and can't be told from an example quoting it in another file"))
         return self._block(own[0], added)
 
-    def _block(
-            self, header: _Header, added: Dict[str, List[_Header]],
-    ) -> Tuple[FoundContent, List[Tuple[int, int]]]:
-        closings = self._closings(header, self._limit(header))
+    def _block(self, header: _Header, added: Dict[str, List[_Header]]) -> FoundContent:
+        self._find_around(header.start)
+        limit = self._limit(header)
+        closings = self._closings(header, limit)
         if not closings:
-            return FoundContent(None, "Closing fence not found"), []
+            return FoundContent(None, "Closing fence not found")
         first, last = closings[0], closings[-1]
+        # If any other code block, in the file or after it, has a language and an
+        # end, a single fence is left: the one that closes the file.
+        left = [fence.start for fence in _unmatched(
+            self._fences_between(header.content_start, limit), "`" * header.fence)]
         ends_well = self._is_end_of_block(first)
-        closing = first if ends_well or header.fence > 3 else last
+        closing = first
+        if not ends_well and header.fence == 3:
+            closing = next((c for c in closings if left == [c.start()]), last)
+        if header.path in added and left == [first.start()]:
+            ends_well = True  # an LLM often says something after the file it adds
         problem = None
         if not ends_well:
             problem = ("where it ends is not clear: a code block may have been added to it "
@@ -408,8 +576,8 @@ class SnapshotReader:
                          if any(header.start < h.start < closing.start() for h in headers)]
             if swallowed:
                 problem += f", and whether these are new files: {', '.join(swallowed)}"
-        content = FoundContent(self._content(header, closing), problem)
-        return content, [(header.start, closing.start())]
+        self._files[closing.end()] = header.start
+        return FoundContent(self._content(header, closing), problem)
 
     def _content(self, header: _Header, closing: "re.Match[str]") -> str:
         # The line break before the closing fence is not in the content
@@ -419,7 +587,7 @@ class SnapshotReader:
         """Where the block of a modified file must be over: the next file. A
         header with a shorter fence, or the path of a file already found
         elsewhere, is in the content."""
-        end = _next_in(self._intact.starts, header.start, len(self._text))
+        end = _next_in(self._intact.starts, header.start, self._end_after(header.start))
         if header.fence == 3:
             end = _next_in(self._readmes, header.start, end)
         following = bisect_right(self._not_intact, header.start, key=lambda h: h.start)
@@ -434,7 +602,7 @@ class SnapshotReader:
         """Whether a block is followed by what the assembler writes after one:
         a heading for a file, a directory or a README, or the end."""
         start = _SPACE_RE.match(self._text, closing.end()).end()
-        if start >= len(self._text) or _is_in(self._intact.starts, start):
+        if start >= self._end_after(closing.start()) or _is_in(self._intact.starts, start):
             return True
         if _is_in(self._headings, start):
             return _is_in(self._readmes, start) or any(
@@ -453,6 +621,37 @@ class _Spans:
     def contain(self, position: int) -> bool:
         i = bisect_left(self.starts, position) - 1
         return i >= 0 and position < self._ends[i]
+
+
+def _unmatched(fences: Iterable[_Fence], marks: str) -> Iterator[_Fence]:
+    """Those that may close a block opened by `marks` before them, given that
+    the other blocks all have a language."""
+    opening, depth = None, 0
+    for fence in fences:
+        if opening is None:
+            if fence.opens:
+                opening, depth = fence, 1
+            elif fence.marks.startswith(marks):
+                yield fence
+        elif fence.marks.startswith(opening.marks):
+            depth += 1 if fence.opens else -1
+            if not depth:
+                opening = None
+
+
+def _code_blocks(fences: Iterable[_Fence]) -> Iterator[Tuple[_Fence, Optional[_Fence]]]:
+    """(opening fence, closing one if any) of the blocks, without those inside."""
+    opening, depth = None, 0
+    for fence in fences:
+        if opening is None:
+            opening, depth = fence, 1
+        elif fence.marks.startswith(opening.marks):
+            depth += 1 if fence.opens else -1
+            if not depth:
+                yield opening, fence
+                opening = None
+    if opening is not None:
+        yield opening, None
 
 
 def _next_in(positions: List[int], after: int, default: int) -> int:

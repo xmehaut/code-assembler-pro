@@ -13,7 +13,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .file_io import encode_source, has_lost_invalid_bytes, is_guess
 from .paths import reason_to_refuse, without_common_climb
-from .snapshot import FoundContent, SnapshotReader, find_metadata, frontmatter_int
+from .snapshot import (
+    FoundContent, SnapshotReader, UnusedBlock, find_metadata, frontmatter_int, text_after_metadata)
 from .utils import bytes_sha256
 
 # Matches only the exact, static last line core.py appends when it
@@ -47,6 +48,9 @@ class CodebaseRebuilder:
         # Number of files of the snapshot that were not written, None if the
         # snapshot could not be read
         self.missing: Optional[int] = None
+        # Code blocks that are in no file, and were not there at the assembly:
+        # a file added with another heading than the one expected, maybe
+        self.unused: List[UnusedBlock] = []
         self._written: Dict[Tuple[int, int], str] = {}
 
     def _extract_metadata(self) -> bool:
@@ -89,11 +93,14 @@ class CodebaseRebuilder:
             except Exception:  # invalid format or character: reported when writing
                 return False
 
-        document = self.md_content[:self._metadata_start]
-        reader = SnapshotReader(document, is_original)
-        quoted, copies = self.metadata.get("quoted"), self.metadata.get("copies")
+        reader = SnapshotReader(
+            self.md_content[:self._metadata_start], is_original,
+            text_after_metadata(self.md_content, self._metadata_start))
+        quoted, copies, blocks = map(self.metadata.get, ("quoted", "copies", "blocks"))
         contents = reader.read(paths, quoted if isinstance(quoted, list) else [],
-                               copies if isinstance(copies, dict) else {})
+                               copies if isinstance(copies, dict) else {},
+                               blocks.split() if isinstance(blocks, str) else [])
+        self.unused = reader.unused
         return contents, reader.new
 
     def _find_real_file_headers(self) -> List[Tuple[str, int, int]]:
@@ -227,6 +234,16 @@ class CodebaseRebuilder:
                 "characters.")
         return warnings
 
+    @staticmethod
+    def _describe(block: UnusedBlock) -> str:
+        """Nothing is guessed: whether it is a file, and its path, is for the user to tell."""
+        if block.path is not None:
+            return (f"Line {block.line}: another block for {block.path}, not used. "
+                    "The snapshot already has one.")
+        title = block.title if len(block.title) <= 80 else block.title[:80] + "..."
+        return (f"Line {block.line}: a code block that is in no file, not used: {title!r}. "
+                "For a new file, the heading must be exactly ### `path/to/file`, then the block.")
+
     def _reason_not_to_write(self, path: str) -> Optional[str]:
         """See `reason_to_refuse`. The system has the last word: a link in the
         output directory may lead out of it."""
@@ -262,6 +279,7 @@ class CodebaseRebuilder:
             Tuple[int, List[str]]: (number of files created, list of errors)
         """
         self.missing = None
+        self.unused = []
         if not self._extract_metadata():
             return 0, ["No valid metadata found in the Markdown file. Rebuild impossible."]
 
@@ -345,6 +363,9 @@ class CodebaseRebuilder:
                     f"the file's encoding, {file_format.get('encoding', 'utf-8')}")
             except Exception as e:
                 errors.append(f"Failed to write {rel_path}: {str(e)}")
+
+        for block in self.unused:
+            errors.append(self._describe(block))
 
         # A file missing from the metadata can't be named, but it can be missed
         announced = frontmatter_int(self.md_content, "files") or 0

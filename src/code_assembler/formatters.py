@@ -265,7 +265,7 @@ class MarkdownFormatter:
 
     def generate_metadata_block(
             self, entries: List[FileEntry], quoted: Optional[List[str]] = None,
-            copies: Optional[Dict[str, int]] = None) -> str:
+            copies: Optional[Dict[str, int]] = None, blocks: Optional[List[str]] = None) -> str:
         """
         Generate a hidden JSON metadata block at the end of the Markdown file.
 
@@ -285,9 +285,9 @@ class MarkdownFormatter:
         without it, `--rebuild` takes the snapshot for one made by 4.7,
         which didn't record formats.
 
-        `quoted` and `copies` are about the examples in the READMEs shown for
-        context, which are not fenced: see snapshot.SnapshotReader.read. They are
-        only there when needed.
+        `quoted`, `copies` and `blocks` are about the examples in the READMEs
+        shown for context, which are not fenced: see snapshot.SnapshotReader.read.
+        They are only there when needed.
         """
         meta_files = {}
         meta_hashes = {}
@@ -313,6 +313,8 @@ class MarkdownFormatter:
             metadata["quoted"] = quoted
         if copies:
             metadata["copies"] = copies
+        if blocks:
+            metadata["blocks"] = " ".join(blocks)  # there may be hundreds of them
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers
         # indent=2 makes it readable for debugging in raw text mode

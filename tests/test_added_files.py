@@ -1,13 +1,13 @@
 """
 Files added or renamed by an LLM in the snapshot it gives back: `--rebuild`
-ignored them without a word (AUD-020).
+ignored them without a word (AUD-020). Then any other code block that it adds.
 """
 import os
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 from pathlib import Path
 from unittest.mock import patch
 
@@ -176,10 +176,20 @@ class TestNewFilesNotWritten(AddedFilesTestCase):
             snapshot[:end] + "\n### `src/new.py`\n\n```python\nNEW = 1\n" + snapshot[end:],
             "src/new.py", "Closing fence not found")
 
+    def test_a_new_file_with_a_code_block_and_no_longer_fence(self):
+        """The language tells the fences that open a block from the others."""
+        text = "# New\n\n```bash\nls\n```\n\nEnd.\n"
+        snapshot = self.insert(self.assemble(), block("docs/new.md", text)).replace("A = 1", "A = 2")
+        files, messages = self.rebuild(snapshot)
+        self.assertEqual(files, {"src/a.py": "A = 2\n", "src/z.py": "Z = 1\n", "docs/new.md": text})
+        self.assertEqual(len(messages), 2)  # it asks to check both, all the same
+        for path, message in zip(("src/a.py", "docs/new.md"), messages):
+            self.assertIn(f"{path}: where it ends is not clear", message)
+
     def test_a_new_file_taken_for_the_end_of_another_is_named(self):
         """Its own code blocks close its fence, so nothing tells it from an
         example added to the file before it."""
-        new = block("docs/new.md", "# New\n\n```bash\nls\n```\n\nEnd.\n")
+        new = block("docs/new.md", "# New\n\n```\nls\n```\n\nEnd.\n")
         snapshot = self.insert(self.assemble(), new).replace("A = 1", "A = 2")
         _, messages = self.rebuild(snapshot)
         self.assertEqual(len(messages), 1)
@@ -234,6 +244,183 @@ class TestQuotesAreNotNewFiles(AddedFilesTestCase):
         start, end = snapshot.rindex("### `src/a.py`"), snapshot.rindex("### `src/z.py`")
         files, messages = self.rebuild(snapshot[:start] + snapshot[end:])
         self.assertEqual((files, messages), ({"src/z.py": "Z = 1\n"}, ["Content not found for: src/a.py"]))
+
+
+LOST = "```python\nLOST = 1\n```\n"
+
+
+class TestNoCodeBlockIsLost(AddedFilesTestCase):
+    """
+    An LLM doesn't always write the heading of a new file as asked, nor at the
+    right place. The block was ignored, with exit code 0.
+    """
+
+    README = (
+        "# App\n\n```bash\nls\n```\n\n1. Then:\n\n   ```bash\n   pwd\n   ```\n\n---\n\n"
+        "~~~\ntildes\n~~~\n\n**`src/shown.py`**\n\n```python\nSHOWN = 1\n```\n\n```\nnever closed\n")
+
+    EXACT = {"as asked": "### `src/new.py`\n\n", "no blank line": "### `src/new.py`\n",
+             "another level": "##### `src/new.py`\n\n"}
+    OTHERS = {
+        "a suffix": "### `src/new.py` (new file)\n\n", "no backticks": "### src/new.py\n\n",
+        "bold": "**src/new.py**\n\n", "bold and backticks": "**`src/new.py`**\n\n",
+        "a colon": "### `src/new.py`:\n\n", "a prefix": "### File: `src/new.py`\n\n",
+        "an emoji": "### \U0001f195 `src/new.py`\n\n", "no heading": "`src/new.py`\n\n",
+        "prose in between": "### `src/new.py`\n\nA helper.\n\n",
+        "two blank lines": "### `src/new.py`\n\n\n", "nothing": "",
+    }
+
+    def places(self, snapshot, text):
+        """`text` everywhere an LLM may put it, in what it gives back."""
+        end = snapshot.index("\n\n<!-- CODE_ASSEMBLER_METADATA")
+        inside = self.insert(snapshot, text + "\n")
+        return {
+            "before the frontmatter": "Here:\n\n" + text + "\n" + snapshot,
+            "between two files": inside,
+            "after the last": snapshot[:end] + "\n\n" + text + snapshot[end:],
+            "after the metadata": snapshot + "\n\n" + text,
+            "after the metadata, then prose": snapshot + "\n\nHere:\n\n" + text + "\nRun it.\n",
+            "in a block": "Here:\n\n```markdown\n" + inside + "\n```\n\nDone.\n",
+            "at the end of a block": "````markdown\n" + snapshot + "\n\n" + text + "````\n",
+            "in its own block": snapshot + "\n\nHere:\n\n````markdown\n" + text + "````\n\nDone.\n",
+        }
+
+    def assert_reported(self, snapshot, expected=FILES, line="```python\nLOST = 1"):
+        """A single code block, by the number of its first line."""
+        files, messages = self.rebuild(snapshot)
+        self.assertEqual(files, expected)
+        self.assertEqual((self.rebuilder.missing, len(self.rebuilder.unused)), (0, 1), messages)
+        number = snapshot[:snapshot.index(line)].count("\n") + 1
+        self.assertIn(f"Line {number}: ", messages[-1])
+        return messages
+
+    def test_a_file_as_asked_is_read_wherever_it_is(self):
+        snapshot = self.assemble({**FILES, "src/README.md": self.README})
+        for title, heading in self.EXACT.items():
+            for place, edited in self.places(snapshot, heading + "```python\nNEW = 1\n\n```\n").items():
+                with self.subTest(title=title, place=place):
+                    self.assertEqual(self.rebuild(edited), ({**FILES, "src/new.py": "NEW = 1\n"}, []))
+                    self.assertEqual(self.rebuilder.new, ["src/new.py"])
+                    self.assertEqual((self.rebuilder.missing, self.rebuilder.unused), (0, []))
+                    (self.output / "src" / "new.py").unlink()
+
+    def test_any_other_code_block_is_reported(self):
+        snapshot = self.assemble({**FILES, "src/README.md": self.README})
+        for title, heading in self.OTHERS.items():
+            for place, edited in self.places(snapshot, heading + LOST).items():
+                with self.subTest(title=title, place=place):
+                    alone = place != "in its own block"
+                    message = self.assert_reported(edited, line=LOST if alone else "````markdown")[0]
+                    self.assertIn("### `path/to/file`", message)
+                    if heading and alone:
+                        shown = heading.strip().split("\n")[-1]
+                        self.assertIn(shown, message)
+        for name, text in {
+            "tildes": "~~~python\nLOST = 1\n~~~\n", "in a list": "1. New:\n\n   ```python\n   LOST = 1\n   ```\n",
+            "an empty file": "**src/__init__.py**\n\n```python\n```\n",
+            "never closed": "**src/new.py**\n\n```python\nLOST = 1\n",
+            "path after the fence": "```python src/new.py\nLOST = 1\n```\n",
+        }.items():
+            with self.subTest(text=name):
+                line = next(x for x in text.split("\n") if x.strip().startswith(("```", "~~~")))
+                edited = self.insert(snapshot, text + "\n")
+                self.assert_reported(edited, line=line + text.split(line)[1][:5])
+
+    def test_the_command_line(self):
+        snapshot = self.root / "edited.md"
+        snapshot.write_text(self.assemble() + "\n\n**src/new.py**\n\n" + LOST, encoding="utf-8")
+        with patch("sys.argv", ["code-assembler", "--rebuild", str(snapshot), "--output-dir", str(self.output)]), \
+                redirect_stdout(StringIO()) as out, self.assertRaises(SystemExit) as stop:
+            cli.main()
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn("**src/new.py**", out.getvalue())
+        self.assertIn("1 code block(s) not used", out.getvalue())
+
+    def test_a_title_that_the_console_cannot_print(self):
+        """An emoji in a heading stopped everything, on a Windows console."""
+        snapshot = self.root / "edited.md"
+        snapshot.write_text(self.assemble() + "\n\n" + self.OTHERS["an emoji"] + LOST, encoding="utf-8")
+        console = TextIOWrapper(BytesIO(), encoding="cp1252")
+        with patch("sys.argv", ["code-assembler", "--rebuild", str(snapshot), "--output-dir", str(self.output)]), \
+                patch.dict(cli.EMOJI, {name: "[x]" for name in cli.EMOJI}), \
+                redirect_stdout(console), self.assertRaises(SystemExit):
+            cli.main()
+        console.flush()
+        self.assertIn(b"code block(s) not used", console.buffer.getvalue())
+
+    def test_an_unmodified_snapshot_reports_nothing(self):
+        snapshot = self.assemble({**FILES, "src/README.md": self.README})
+        self.assertEqual(len(find_metadata(snapshot)[1]["blocks"].split()), 5)
+        comment = "Here is the project.\n\n", "\n\nNothing was changed.\n"
+        for name, edited in {
+            "as it is": snapshot, "between two comments": comment[0] + snapshot + comment[1],
+            **{fence: f"{comment[0]}{fence}\n{snapshot}\n{fence.rstrip('markdown')}{comment[1]}"
+               for fence in ("```markdown", "````markdown", "```", "~~~")},
+        }.items():
+            with self.subTest(answer=name):
+                self.assertEqual(self.rebuild(edited), (FILES, []))
+                self.assertEqual((self.rebuilder.unused, self.rebuilder.new), ([], []))
+
+    def test_a_readme_that_shows_a_file_word_for_word_after_an_open_fence(self):
+        """The fence just before the header seemed to be around the file, or
+        not, depending on the one around the whole answer."""
+        readme = "# App\n\n---\n\n```\n```\n```\n### `src/a.py`\n\n```python\nA = 1\n\n```\n```\n```\n"
+        snapshot = self.assemble({**FILES, "src/README.md": readme})
+        for edited in (snapshot, f"Here:\n\n~~~markdown\n{snapshot}\n~~~\n\nDone.\n"):
+            self.assertEqual(self.rebuild(edited), (FILES, []))
+
+    def test_a_comment_without_code_changes_nothing(self):
+        """Claude adds one after the metadata block, each time."""
+        comment = (
+            "\n\n---\n\n## What I changed\n\n1. **`src/a.py`**: `remove(name)` *added*.\n\n"
+            "### `src/z.py`\n\nNothing here.\n\n    pytest -q\n\n| File | Change |\n|---|---|\n"
+            "| `src/a.py` | ```inline``` |\n\nThe `CODE_ASSEMBLER_METADATA` block is up to date.\n")
+        snapshot = self.assemble({**FILES, "src/README.md": self.README})
+        for edited in (snapshot + comment, comment + snapshot, f"````markdown\n{snapshot}\n````{comment}"):
+            self.assertEqual(self.rebuild(edited), (FILES, []))
+            modified = edited.replace("Z = 1\n", "Z = 2\n")  # the last file, just before
+            self.assertEqual(self.rebuild(modified), ({**FILES, "src/z.py": "Z = 2\n"}, []))
+            self.assertEqual((self.rebuilder.missing, self.rebuilder.unused), (0, []))
+
+    def test_nothing_is_recorded_without_a_block_out_of_the_files(self):
+        snapshot = self.assemble({**FILES, "src/guide.md": self.README}, extensions=(".py", ".md"))
+        self.assertNotIn("blocks", find_metadata(snapshot)[1])
+
+    def test_an_example_modified_in_a_readme_is_reported(self):
+        """The README is only there for context: nothing is written from it."""
+        snapshot = self.assemble({**FILES, "src/README.md": self.README})
+        self.assert_reported(snapshot.replace("SHOWN = 1", "SHOWN = 2"), line="```python\nSHOWN = 2")
+
+    def test_a_new_file_followed_by_how_to_run_it(self):
+        for place, edited in self.places(
+                self.assemble(), NEW + "To run it:\n\n```bash\npytest\n```\n").items():
+            if place != "in its own block":
+                with self.subTest(place=place):
+                    self.assert_reported(edited, {**FILES, "src/new.py": "NEW = 1\n"}, "```bash\npytest")
+
+    def test_a_modified_file_does_not_swallow_the_block_after_it(self):
+        snapshot = self.insert(self.assemble(), "**src/new.py**\n\n" + LOST + "\n").replace("A = 1", "A = 2")
+        self.assert_reported(snapshot, {**FILES, "src/a.py": "A = 2\n"})
+
+    def test_the_last_file_ends_before_the_metadata(self):
+        snapshot = self.assemble().replace("Z = 1", "Z = 2")
+        self.assertEqual(self.rebuild(snapshot + "\n\nDone.\n"), ({**FILES, "src/z.py": "Z = 2\n"}, []))
+        self.assert_reported(snapshot + "\n\n" + LOST, {**FILES, "src/z.py": "Z = 2\n"})
+
+    def test_a_known_file_after_the_metadata(self):
+        """The one of the document is used, if there is one."""
+        snapshot = self.assemble()
+        start, end = snapshot.rindex("### `src/a.py`"), snapshot.rindex("### `src/z.py`")
+        again = "\n\n" + block("src/a.py", "A = 3\n")
+        for name, text in {"intact": "A = 1", "modified": "A = 2"}.items():
+            with self.subTest(document=name):
+                messages = self.assert_reported(
+                    snapshot.replace("A = 1", text) + again, {**FILES, "src/a.py": text + "\n"},
+                    "```python\nA = 3")
+                self.assertIn("another block for src/a.py", messages[0])
+        moved = snapshot[:start] + snapshot[end:] + again
+        self.assertEqual(self.rebuild(moved), ({**FILES, "src/a.py": "A = 3\n"}, []))
+        self.assertEqual(self.rebuilder.unused, [])
 
 
 if __name__ == "__main__":

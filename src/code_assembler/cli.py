@@ -186,8 +186,10 @@ def main() -> None:
             count, errors = rebuilder.rebuild()
             if errors:
                 print(f"\n{EMOJI['warning']} Rebuild completed with {len(errors)} warning(s):")
+                encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
                 for err in errors:
-                    print(f"   - {err}")
+                    # It may quote an LLM: a Windows console can't print every emoji
+                    print("   - " + err.encode(encoding, "backslashreplace").decode(encoding))
             if rebuilder.new:
                 print()
                 for path in rebuilder.new:
@@ -205,7 +207,10 @@ def main() -> None:
             if rebuilder.missing:
                 print(f"{EMOJI['error']} {rebuilder.missing} file(s) of the snapshot are missing: "
                       "see the messages above.")
-            if rebuilder.missing != 0:
+            if rebuilder.unused:
+                print(f"{EMOJI['error']} {len(rebuilder.unused)} code block(s) not used: "
+                      "see the messages above.")
+            if rebuilder.missing != 0 or rebuilder.unused:
                 sys.exit(1)
             return
 

@@ -112,11 +112,15 @@ Each file is written under `--output-dir`, at its path relative to the directory
 
 Your LLM may also change the list of files:
 
-- **A new file** is a block like the others: a heading with nothing but its path in backticks, then its code. `--rebuild` writes it, in UTF-8 with LF line endings, and says so. It never replaces a file that was already in the output directory with another content.
+- **A new file** is a block like the others: a heading with nothing but its path in backticks, then its code. It may come anywhere, even after the end of the snapshot. `--rebuild` writes it, in UTF-8 with LF line endings, and says so. It never replaces a file that was already in the output directory with another content.
 - **A renamed file** is a block with another path. The new file is written, and the old one reported as missing.
 - **A deleted file** is a block that is no longer there. It is reported as missing. `--rebuild` never deletes a file of the output directory: that's for you to do.
 
-So after a renaming or a deletion, the exit code is 1 by design: check that the missing files are the ones you expect. In a snapshot made by 4.7 or earlier, new files are not recognized.
+So after a renaming or a deletion, the exit code is 1 by design: check that the missing files are the ones you expect.
+
+**Any other code block that your LLM added is reported**, with its line number and exit code 1: `--rebuild` doesn't guess. It may be a new file whose heading isn't exactly as expected, such as ``### `src/new.py` (new file)``: correct the heading, and run the command again. Or it may be a command in the comments of your LLM: then there is nothing to do.
+
+In a snapshot made by 4.7 or earlier, neither new files nor these blocks are recognized.
 
 **Rebuild a snapshot with the version that made it, or a later one.** 4.7.1 and earlier refuse the snapshots made since 4.8 ("No valid metadata found").
 
@@ -167,7 +171,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing) |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing, or if a code block was not used) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |

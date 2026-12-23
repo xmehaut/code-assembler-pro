@@ -73,7 +73,8 @@ block to a file surrounded by three backticks, use four around the file.
 
 - **To add a file**, add a block like the others: a heading holding only its
   path in backticks, written like the other paths, then a blank line and its
-  code in a fence. Give it a path that no other block has.
+  code in a fence. Give it a path that no other block has. With anything else
+  in the heading, such as `(new file)`, the file is not written.
 - **To rename a file**, change the path in its heading.
 - **To delete a file**, remove its heading and its block.
 
@@ -81,6 +82,10 @@ Leave the metadata block as it is in the three cases. `--rebuild` writes the
 new files and says so. It reports a renamed or deleted file as missing, with
 exit code 1: that is expected, so say in your answer which files you renamed
 or deleted.
+
+Any other code block that you add out of the files, such as a command to run,
+is reported too, with exit code 1. So leave these out of your answer, or give
+them apart from the snapshot.
 
 ## Describing what a file contains
 
@@ -242,7 +247,10 @@ tool's own markers in prose):
 - A block with an unknown path is a file added by an LLM, unless it is an
   example in a README shown for context, which is not fenced. Nothing in the
   document tells one from the other, so the assembly reads its own document
-  and records these examples (`quoted`, in the metadata).
+  and records these examples (`quoted`, in the metadata). Same thing for all
+  the code blocks that are in no file (`blocks`: a short digest of each, and
+  of the line before it). One that isn't recorded was added by an LLM: it is
+  reported, never ignored.
 - An older version may misread a snapshot and write a damaged file, without a
   word. The line before the metadata block (`GUARD`) makes those up to 4.7.1
   refuse it. A version can't read what comes after it: if you change the

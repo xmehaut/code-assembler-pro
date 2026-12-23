@@ -187,6 +187,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
         mock_rebuilder = MagicMock()
         mock_rebuilder.rebuild.return_value = (5, [])
         mock_rebuilder.missing = 0
+        mock_rebuilder.unused = []
 
         with patch("code_assembler.cli.parse_args", return_value=args):
             with patch("code_assembler.rebuilder.CodebaseRebuilder", return_value=mock_rebuilder):

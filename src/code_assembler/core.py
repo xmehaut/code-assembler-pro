@@ -445,7 +445,7 @@ class CodebaseAssembler:
         reader = SnapshotReader(document, lambda key, text: hash(text) == self._contents[key])
         reader.read(list(self._contents))
         metadata_block = self.formatter.generate_metadata_block(
-            self.toc_entries, reader.quoted, reader.copies)
+            self.toc_entries, reader.quoted, reader.copies, reader.blocks)
 
         if self.config.show_progress:
             self._print_summary()

@@ -141,6 +141,7 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
             "  ```py", "```\n```", "```bash\nls\n```", "````md\n```\nx\n```\n````",
             "### `p/src/app.py`", "### `p/src/app.py`\n\n```python\nEXAMPLE\n```",
             "## `p/guide.md`\n```\nEXAMPLE\n```", "### `p/src/util.py`\n\n```python",
+            "~~~", "1. ls\n\n   ```sh\n   ls\n   ```", "```markdown", "**`x.py`**\n\n```python\nX\n```",
             "<!-- CODE_ASSEMBLER_METADATA -->",
             "<!-- CODE_ASSEMBLER_METADATA below: only code-assembler 4.8 or later can rebuild this snapshot-->",
             '<!-- CODE_ASSEMBLER_METADATA\n{"files": {"p/src/app.py": "x"}}\n-->',
@@ -158,9 +159,12 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
             extensions = draw.choice([(".py", ".md"), (".py",)])
             expected = {name: text for name, text in files.items() if name.endswith(extensions)}
             with self.subTest(document=i):
-                rebuilt, messages, _ = self._rebuild(self._assemble(files, extensions=extensions))
-                self.assertEqual(rebuilt, expected)
-                self.assertEqual(messages, [])
+                snapshot = self._assemble(files, extensions=extensions)
+                # As it is, then as the answer of an LLM
+                for before, after in (("", ""), ("Here it is:\n\n````markdown\n", "\n````\n\nDone.\n")):
+                    rebuilt, messages, _ = self._rebuild(before + snapshot + after)
+                    self.assertEqual(rebuilt, expected)
+                    self.assertEqual(messages, [])
 
     def test_a_language_name_with_a_dash_is_a_fence_too(self):
         """```objective-c was not recognized: .m files were never rebuilt."""
