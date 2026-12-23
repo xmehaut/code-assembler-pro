@@ -88,10 +88,12 @@ pip-installed and `importlib.metadata` has nothing to read) — keep it in
 sync so it doesn't silently drift from `pyproject.toml`. The test suite
 fails if the two differ (`test_version_fallback_matches_pyproject`).
 
-Same for `ROADMAP.md`: its last line names the version being released,
-and its *Shipped* table has a row for the version's `X.Y`. The test suite
-fails until both are updated
-(`test_roadmap_footer_and_shipped_follow_pyproject_version`).
+Same for the version badge at the top of `README.md`
+(`test_readme_badge_follows_pyproject_version`), and for `ROADMAP.md`: its
+last line names the version being released, and its *Shipped* table has a
+row for the version's `X.Y`
+(`test_roadmap_footer_and_shipped_follow_pyproject_version`). The test suite
+fails until all are updated.
 
 Verify that `code-assembler --version` returns the correct version.
 
@@ -263,7 +265,8 @@ The package will be available at:
 
 ```
 [ ] 1. pip install -e ".[dev]"
-[ ] 2. Update version in pyproject.toml (and constants.py's fallback, ROADMAP.md)
+[ ] 2. Update version in pyproject.toml (and constants.py's fallback, README.md's
+       badge, ROADMAP.md)
        to X.Y.Z, then uv lock, then towncrier build --version X.Y.Z --yes
 [ ] 3. pytest tests/ -v                 → all pass, 1 expected skip
 [ ] 4. git commit + git push            → no tag yet

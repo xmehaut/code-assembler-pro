@@ -306,7 +306,8 @@ way.
 
 ## Changelog fragments
 
-Don't edit `CHANGELOG.md` by hand. Since 4.8.0 it is assembled at release
+Don't edit `CHANGELOG.md` by hand: CI refuses it, unless the version changes
+too. Since 4.8.0 it is assembled at release
 time by [towncrier](https://towncrier.readthedocs.io/) from fragments in
 `changelog.d/`. Any change a user can see (a fix, a new option, a changed
 default, a corrected doc) adds its fragment **in the same commit**:

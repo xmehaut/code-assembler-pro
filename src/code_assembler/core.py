@@ -258,7 +258,9 @@ class CodebaseAssembler:
     def assemble(self) -> str:
         """Assemble the complete codebase into a single Markdown string."""
         delta_summary = ""
-        if self.since and os.path.exists(self.since):
+        if self.since is not None:
+            if not os.path.isfile(self.since):
+                raise FileNotFoundError(f"--since: snapshot not found: {self.since}")
             from .delta import compute_delta, format_delta_summary
             all_files = self._collect_all_files()
             # One read of the snapshot: compute_delta may hash every file,

@@ -86,6 +86,10 @@ jobs:
       - name: Fragments can be read
         run: uv run --no-sync towncrier build --draft --version 0.0.0
 
+      - name: CHANGELOG.md is only changed by a release
+        if: github.event_name == 'pull_request'
+        run: uv run --no-sync python .github/scripts/check_changelog.py origin/main
+
       # No user-visible change? Add an `internal` fragment: see AGENTS.md.
       - name: The pull request adds a fragment
         if: github.event_name == 'pull_request'

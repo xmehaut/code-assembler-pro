@@ -197,6 +197,34 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
         self.assertIn("5", output)
 
 
+class TestSinceMissingSnapshot(unittest.TestCase):
+    def test_since_with_a_missing_snapshot_is_an_error(self):
+        """
+        With a mistake in the name of the snapshot, `--since` was ignored: the
+        whole project was assembled, without a message, and could be taken for
+        a delta. Same thing with an empty name (`--since "$LAST"`).
+        """
+        import json
+        from code_assembler.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.py").write_text("x = 1\n", encoding="utf-8")
+            output = Path(tmp) / "delta.md"
+            config = Path(tmp) / "config.json"
+            config.write_text(json.dumps(
+                {"paths": [tmp], "extensions": [".py"], "output": str(output)}), encoding="utf-8")
+            for since in (str(Path(tmp) / "lost.md"), tmp, ""):
+                for source in ([tmp, "--ext", "py", "--output", str(output)], ["--config", str(config)]):
+                    with self.subTest(since=since, source=source):
+                        with patch("sys.argv", ["code-assembler", *source, "--since", since]), \
+                                patch("sys.stdout", new=StringIO()) as out, \
+                                self.assertRaises(SystemExit) as stop:
+                            main()
+                        self.assertEqual(stop.exception.code, 1)
+                        self.assertIn(f"snapshot not found: {since}", out.getvalue())
+                        self.assertFalse(output.exists())
+
+
 # ---------------------------------------------------------------------------
 # [4] config — empty extension string must not crash
 # ---------------------------------------------------------------------------
@@ -1326,6 +1354,17 @@ class TestVersionFallback(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestRoadmapFollowsVersion(unittest.TestCase):
+
+    def test_readme_badge_follows_pyproject_version(self):
+        """The badge is edited by hand at each release, and nothing said when
+        it was forgotten."""
+        import re
+        import tomllib
+
+        root = Path(__file__).resolve().parent.parent
+        version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"img\.shields\.io/badge/version-(.+?)-blue", readme), [version])
 
     def test_roadmap_footer_and_shipped_follow_pyproject_version(self):
         """
