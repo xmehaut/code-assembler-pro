@@ -208,7 +208,7 @@ def main() -> None:
                 print(f"{EMOJI['error']} {rebuilder.missing} file(s) of the snapshot are missing: "
                       "see the messages above.")
             if rebuilder.unused:
-                print(f"{EMOJI['error']} {len(rebuilder.unused)} code block(s) not used: "
+                print(f"{EMOJI['error']} {len(rebuilder.unused)} code block(s) or heading(s) not used: "
                       "see the messages above.")
             if rebuilder.altered:
                 print(f"{EMOJI['error']} The metadata block was changed: see the messages above.")

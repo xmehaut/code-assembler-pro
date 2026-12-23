@@ -252,8 +252,14 @@ tool's own markers in prose):
   document tells one from the other, so the assembly reads its own document
   and records these examples (`quoted`, in the metadata). Same thing for all
   the code blocks that are in no file (`blocks`: a short digest of each, and
-  of the line before it). One that isn't recorded was added by an LLM: it is
-  reported, never ignored.
+  of the line before it), and for the headings that name a file but have no
+  block. One that isn't recorded was added by an LLM: it is reported, never
+  ignored.
+- To put the whole snapshot in a code block, an LLM may write an invisible
+  character (U+200B…) before the fences inside. `snapshot.py` calls them
+  hidden: only a hidden fence closes a block opened by one, so an ordinary
+  block is read as if they didn't exist. `tests/data/` holds real answers:
+  add the next one that goes wrong.
 - An older version may misread a snapshot and write a damaged file, without a
   word. The line before the metadata block (`GUARD`) makes those up to 4.7.1
   refuse it. A version can't read what comes after it: if you change the

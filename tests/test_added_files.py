@@ -313,8 +313,7 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
                     message = self.assert_reported(edited, line=LOST if alone else "````markdown")[0]
                     self.assertIn("### `path/to/file`", message)
                     if heading and alone:
-                        shown = heading.strip().split("\n")[-1]
-                        self.assertIn(shown, message)
+                        self.assertIn(heading.split("\n")[0], message)
         for name, text in {
             "tildes": "~~~python\nLOST = 1\n~~~\n", "in a list": "1. New:\n\n   ```python\n   LOST = 1\n   ```\n",
             "an empty file": "**src/__init__.py**\n\n```python\n```\n",
@@ -334,7 +333,7 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
             cli.main()
         self.assertEqual(stop.exception.code, 1)
         self.assertIn("**src/new.py**", out.getvalue())
-        self.assertIn("1 code block(s) not used", out.getvalue())
+        self.assertIn("1 code block(s) or heading(s) not used", out.getvalue())
 
     def test_a_title_that_the_console_cannot_print(self):
         """An emoji in a heading stopped everything, on a Windows console."""
@@ -346,7 +345,7 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
                 redirect_stdout(console), self.assertRaises(SystemExit):
             cli.main()
         console.flush()
-        self.assertIn(b"code block(s) not used", console.buffer.getvalue())
+        self.assertIn(b"code block(s) or heading(s) not used", console.buffer.getvalue())
 
     def test_an_unmodified_snapshot_reports_nothing(self):
         snapshot = self.assemble({**FILES, "src/README.md": self.README})
@@ -373,7 +372,8 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
         """Claude adds one after the metadata block, each time."""
         comment = (
             "\n\n---\n\n## What I changed\n\n1. **`src/a.py`**: `remove(name)` *added*.\n\n"
-            "### `src/z.py`\n\nNothing here.\n\n    pytest -q\n\n| File | Change |\n|---|---|\n"
+            "### `src/z.py`\n\nNothing here.\n\n### `z.py`\n\n### `Cart.remove(name)`\n\n"
+            "### `GET /api/items`\n\n    pytest -q\n\n| File | Change |\n|---|---|\n"
             "| `src/a.py` | ```inline``` |\n\nThe `CODE_ASSEMBLER_METADATA` block is up to date.\n")
         snapshot = self.assemble({**FILES, "src/README.md": self.README})
         for edited in (snapshot + comment, comment + snapshot, f"````markdown\n{snapshot}\n````{comment}"):
@@ -381,6 +381,25 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
             modified = edited.replace("Z = 1\n", "Z = 2\n")  # the last file, just before
             self.assertEqual(self.rebuild(modified), ({**FILES, "src/z.py": "Z = 2\n"}, []))
             self.assertEqual((self.rebuilder.missing, self.rebuilder.unused), (0, []))
+
+    def test_a_heading_without_a_known_sort_of_block_is_reported(self):
+        readme = self.README.replace("never closed\n", "closed\n```\n\n### `src/shown.py`\n\nIt shows.\n")
+        snapshot = self.assemble({**FILES, "src/README.md": readme})
+        self.assertEqual(self.rebuild(snapshot), (FILES, []))
+        heading = "### `src/new.py`"
+        for name, text in {
+            "nothing": "", "indented": "\n    NEW = 1\n", "html": "\n<pre>\nNEW = 1\n</pre>\n",
+            "a fence of quotes": "\n'''python\nNEW = 1\n'''\n",
+        }.items():
+            for place, edited in self.places(snapshot, f"{heading}\n{text}\n").items():
+                if place == "in its own block" or name == "nothing" and place == "at the end of a block":
+                    continue  # the next fence is not the one of a block: another message
+                with self.subTest(text=name, place=place):
+                    message = self.assert_reported(edited, line=heading)[0]
+                    self.assertIn("no code block is recognized after this heading: '### `src/new.py`'", message)
+        # A single message when there is a block after all
+        self.assert_reported(self.insert(snapshot, f"{heading}\n\n~~~python\nLOST = 1\n~~~\n\n"),
+                             line="~~~python\nLOST = 1")
 
     def test_nothing_is_recorded_without_a_block_out_of_the_files(self):
         snapshot = self.assemble({**FILES, "src/guide.md": self.README}, extensions=(".py", ".md"))

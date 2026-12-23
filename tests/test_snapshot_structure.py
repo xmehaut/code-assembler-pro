@@ -141,7 +141,8 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
             "  ```py", "```\n```", "```bash\nls\n```", "````md\n```\nx\n```\n````",
             "### `p/src/app.py`", "### `p/src/app.py`\n\n```python\nEXAMPLE\n```",
             "## `p/guide.md`\n```\nEXAMPLE\n```", "### `p/src/util.py`\n\n```python",
-            "~~~", "1. ls\n\n   ```sh\n   ls\n   ```", "```markdown", "**`x.py`**\n\n```python\nX\n```",
+            "\u200b```", "\u200b```python\nHIDDEN\n\u200b```", "### `p/src/app.py`\n\n\u200b```python\nHIDDEN\n\u200b```",
+            "### `p/lib.py`", "~~~", "1. ls\n\n   ```sh\n   ls\n   ```", "```markdown", "**`x.py`**\n\n```python\nX\n```",
             "<!-- CODE_ASSEMBLER_METADATA -->",
             GUARD,
             '<!-- CODE_ASSEMBLER_METADATA\n{"files": {"p/src/app.py": "x"}}\n-->',
@@ -177,6 +178,7 @@ class TestFence(unittest.TestCase):
         for content, length in [
             ("x = 1\n", 3), ("", 3), ("inline ``` only\n", 3), ("``\n", 3),
             ("```\nx\n```\n", 4), ("text\n  ````py\n", 5), ("\t```\n", 4), ("``````", 7),
+            ("\u200b```\nx\n\u200b```\n", 4),
         ]:
             with self.subTest(content=content):
                 self.assertEqual(fence_for(content), "`" * length)

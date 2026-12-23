@@ -252,8 +252,10 @@ class CodebaseRebuilder:
             return (f"Line {block.line}: another block for {block.path}, not used. "
                     "The snapshot already has one.")
         title = block.title if len(block.title) <= 80 else block.title[:80] + "..."
-        return (f"Line {block.line}: a code block that is in no file, not used: {title!r}. "
-                "For a new file, the heading must be exactly ### `path/to/file`, then the block.")
+        what = ("no code block is recognized after this heading" if block.is_heading
+                else "a code block that is in no file, not used")
+        return (f"Line {block.line}: {what}: {title!r}. For a new file, the heading must be "
+                "exactly ### `path/to/file`, then the block, in a ``` fence.")
 
     def _reason_not_to_write(self, path: str) -> Optional[str]:
         """See `reason_to_refuse`. The system has the last word: a link in the

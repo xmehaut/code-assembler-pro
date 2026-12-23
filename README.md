@@ -118,7 +118,7 @@ Your LLM may also change the list of files:
 
 So after a renaming or a deletion, the exit code is 1 by design: check that the missing files are the ones you expect.
 
-**Any other code block that your LLM added is reported**, with its line number and exit code 1: `--rebuild` doesn't guess. It may be a new file whose heading isn't exactly as expected, such as ``### `src/new.py` (new file)``: correct the heading, and run the command again. Or it may be a command in the comments of your LLM: then there is nothing to do.
+**Any other code block that your LLM added is reported**, with its line number and exit code 1: `--rebuild` doesn't guess. It may be a new file whose heading isn't exactly as expected, such as ``### `src/new.py` (new file)``: correct the heading, and run the command again. Or it may be a command in the comments of your LLM: then there is nothing to do. A heading that names an unknown file, with no code block after it, is reported too.
 
 **The metadata block at the end of the snapshot must come back unchanged.** It is the list of the files to expect. The snapshot asks your LLM to leave it as it is, but some update it all the same: `--rebuild` then says so and exits with code 1, because it can't name a file that was forgotten and taken out of the list. The files are written. Compare them with the original project.
 

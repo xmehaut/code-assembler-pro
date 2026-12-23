@@ -184,6 +184,81 @@ class TestRealAnswers(MetadataTestCase):
         self.assertTrue(messages[0].startswith(MESSAGE))
         self.assertEqual(self.rebuilder.missing, 0)
 
+    def test_the_fences_come_after_an_invisible_character(self):
+        """The whole snapshot is in a code block, and a zero-width space keeps
+        the fences inside from closing it. Seven files were missing, and the
+        two new ones ignored without a word."""
+        messages = self.assert_right("llm_answer_invisible_fences.md")
+        self.assertEqual(messages[:2], [
+            "Content not found for: src/shop/discount.py", "Content not found for: src/shop/legacy.py"])
+        self.assertTrue(messages[2].startswith(MESSAGE))  # made before `check`
+        self.assertEqual(len(messages), 3)
+        self.assertEqual(self.rebuilder.new, ["src/shop/promotions.py", "src/shop/shipping.py"])
+        self.assertEqual(self.rebuilder.differing, ["src/shop/cart.py", "docs/guide.md"])
+        self.assertEqual((self.rebuilder.missing, self.rebuilder.unused), (2, []))
+
+
+class TestHiddenFences(MetadataTestCase):
+    """Fences that an LLM wrote after an invisible character."""
+
+    def hide(self, snapshot, character="\u200b", blank_line=True):
+        text = re.sub(r"^(?=`{3,})", character, snapshot, flags=re.MULTILINE)
+        if not blank_line:
+            text = re.sub(rf"\n\n({character}`+)$", r"\n\1", text, flags=re.MULTILINE)
+        return f"Here:\n\n```markdown\n{text}\n```\n\nDone.\n"
+
+    def test_every_file_comes_back(self):
+        files = {**FILES, "src/empty.py": b"", "src/no_eol.py": b"N = 1"}
+        snapshot = self.assemble(files)
+        for character in "\u200b\u200c\u200d\u2060\ufeff":
+            for blank_line in (True, False):
+                with self.subTest(character=hex(ord(character)), blank_line=blank_line):
+                    edited = self.hide(snapshot, character, blank_line)
+                    self.assertEqual(self.rebuild(edited), (files, [], 0))
+                    self.assertEqual(self.rebuilder.differing, [])
+
+    def test_new_and_modified_files(self):
+        snapshot = self.assemble(FILES).replace("A = 1", "A = 2").replace("ls\n", "ls -l\n").replace(
+            "### `src/z.py`", "### `src/new.md`\n\n````\n# New\n\n```\nls\n```\n\n````\n\n### `src/z.py`")
+        files, messages, code = self.rebuild(self.hide(snapshot))
+        self.assertEqual(files, {
+            **FILES, "src/a.py": b"A = 2\n", "src/guide.md": GUIDE.replace("ls", "ls -l").encode(),
+            "src/new.md": b"# New\n\n```\nls\n```\n"})
+        self.assertEqual((messages, code), ([], 0))
+
+    def test_a_block_that_is_in_no_file_is_reported(self):
+        """The examples of the README are not, though their fences changed."""
+        readme = b"# App\n\n```bash\nls\n```\n\n### `src/shown.py`\n\n```python\nSHOWN\n```\n"
+        files = {"src/README.md": readme, "src/a.py": b"A = 1\n"}
+        for name, data in files.items():
+            Path(name).parent.mkdir(parents=True, exist_ok=True)
+            Path(name).write_bytes(data)
+        snapshot = assemble_codebase(["src"], [".py"], output="s.md", show_progress=False)
+        self.assertEqual(self.rebuild(self.hide(snapshot)), ({"src/a.py": b"A = 1\n"}, [], 0))
+        edited = self.hide(snapshot + "\n\n**src/new.py**\n\n```python\nNEW = 1\n```\n")
+        messages, code = self.rebuild(edited)[1:]
+        self.assertEqual((len(messages), code), (1, 1))
+        self.assertIn("**src/new.py**", messages[0])
+
+    def test_the_last_blank_line_of_an_ordinary_block_means_something(self):
+        """An LLM may have removed it on purpose, or added it."""
+        snapshot = self.assemble({"src/a.py": b"A = 1\n", "src/no_eol.py": b"N = 1"})
+        edited = snapshot.replace("A = 1\n\n```", "A = 1\n```").replace("N = 1\n```", "N = 1\n\n```")
+        self.assertEqual(self.rebuild(edited), ({"src/a.py": b"A = 1", "src/no_eol.py": b"N = 1\n"}, [], 0))
+        self.assertEqual(self.rebuilder.differing, ["src/a.py", "src/no_eol.py"])
+
+    def test_a_file_that_holds_such_fences_comes_back_identical(self):
+        hidden = "# Doc\n\n### `src/a.py`\n\n\u200b```python\nEXAMPLE\n\u200b```\n\n\u200b```\n"
+        files = {"src/a.py": b"A = 1\n", "src/doc.md": hidden.encode(), "src/d/README.md": hidden.encode(),
+                 "src/d/b.py": b"B = 1\n"}
+        snapshot = self.assemble(files)
+        for edited in (snapshot, self.hide(snapshot)):
+            self.assertEqual(self.rebuild(edited), (files, [], 0))
+        os.remove("src/doc.md")
+        snapshot = assemble_codebase(["src"], [".py"], output="s.md", show_progress=False)
+        self.output = self.root / "py"
+        self.assertEqual(self.rebuild(snapshot), ({"src/a.py": b"A = 1\n", "src/d/b.py": b"B = 1\n"}, [], 0))
+
 
 if __name__ == "__main__":
     unittest.main()
