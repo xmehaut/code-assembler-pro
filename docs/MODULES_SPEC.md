@@ -58,6 +58,9 @@ A module's own `output` is used as is. Otherwise the name is derived from the ro
 
 A module name must not contain `/` or `\`, because it becomes part of a file name.
 
+Two modules that would write the same file are an error. The files are compared, not their names (`./same.md` is
+`same.md`), and case is ignored on every system.
+
 ## 5. `description`
 
 Optional free text, also available outside `modules`. It is written to the frontmatter as an escaped YAML string and
@@ -129,12 +132,11 @@ A run without `modules` and without `description` has the same frontmatter field
 
 Observed by running v4.7.1. Remove each line when it is settled.
 
-1. Two modules with the same `output`: both are reported as succeeded, and the second overwrites the first.
-2. Module names are not quoted in the frontmatter: `a: x` gives invalid YAML, `yes` is read as a boolean and `123` as
+1. Module names are not quoted in the frontmatter: `a: x` gives invalid YAML, `yes` is read as a boolean and `123` as
    a number.
-3. `output_file`, accepted at the root as an alias of `output`, is not converted inside a module: the file is
+2. `output_file`, accepted at the root as an alias of `output`, is not converted inside a module: the file is
    written, but the module is reported as failed.
-4. An unknown key is only reported when its module is assembled, as a runtime failure, although it is known from the
+3. An unknown key is only reported when its module is assembled, as a runtime failure, although it is known from the
    config.
-5. The command exits with code 0 even when modules failed.
-6. `--clip` is refused only after the files have been written.
+4. The command exits with code 0 even when modules failed.
+5. `--clip` is refused only after the files have been written.

@@ -4,6 +4,7 @@ Configuration classes for Code Assembler Pro.
 This module defines all configuration dataclasses and validation logic.
 """
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Dict
@@ -294,5 +295,20 @@ def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
                 raise ValueError(f'Module "{name}" cannot depend_on itself')
             if dep not in module_names:
                 raise ValueError(f'Module "{name}" depends_on unknown module "{dep}"')
+
+    # §4: the second module would replace the first one's file, and both would
+    # be reported as assembled. Files are compared, not names: "./same.md" is
+    # "same.md". The case is ignored everywhere, as Windows and macOS do, so
+    # that a config accepted on Linux works there too.
+    writers: Dict[str, str] = {}
+    for name, effective in resolved.items():
+        # assemble_modules(), called with a root "output_file", gives it to all
+        output = str(effective.get("output_file") or effective["output"])
+        other = writers.setdefault(os.path.realpath(output).casefold(), name)
+        if other != name:
+            raise ValueError(
+                f'Modules "{other}" and "{name}" would write the same file, {output}: '
+                'give each one its own "output"'
+            )
 
     return resolved

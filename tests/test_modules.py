@@ -208,6 +208,47 @@ class TestAssembleModulesBatch(unittest.TestCase):
         self.assertTrue((self.root / "codebase_api.md").exists())
         self.assertFalse((self.root / "codebase_ghost.md").exists())
 
+    def test_two_modules_that_would_write_the_same_file_are_an_error(self):
+        """
+        The second module replaced the file of the first, and the batch said
+        "2/2 module(s) assembled" (AUD-026). Nothing must be written: not even
+        over the file of a previous run.
+        """
+        for name in ("api", "core"):
+            (self.root / name).mkdir()
+            (self.root / name / "main.py").write_text(f"print('{name}')", encoding="utf-8")
+        (self.root / "same.md").write_text("the previous run", encoding="utf-8")
+        (self.root / "sub").mkdir()
+        for case, root, api, core, output in (
+            ("same output", {}, {"output": "same.md"}, {"output": "same.md"}, "same.md"),
+            ("two names of a file", {}, {"output": "./same.md"}, {"output": "sub/../same.md"}, "same.md"),
+            ("absolute path", {}, {"output": str(self.root / "same.md")}, {"output": "same.md"}, "same.md"),
+            ("case only", {}, {"output": "same.md"}, {"output": "Same.md"}, "Same.md"),
+            ("derived name", {}, {"output": "codebase_core.md"}, {}, "codebase_core.md"),
+            ("root output_file", {"output_file": "same.md"}, {}, {}, "same.md"),
+        ):
+            with self.subTest(case=case):
+                with self.assertRaises(ValueError) as error:
+                    assemble_modules({
+                        "extensions": [".py"], "show_progress": False, **root,
+                        "modules": {"api": {"paths": ["api"], **api}, "core": {"paths": ["core"], **core}}})
+                message = str(error.exception)
+                self.assertIn('Modules "api" and "core" would write the same file', message)
+                self.assertIn(output, message)
+                self.assertEqual({p.name for p in self.root.rglob("*.md")}, {"same.md"})
+                self.assertEqual((self.root / "same.md").read_text(encoding="utf-8"), "the previous run")
+
+    def test_modules_with_names_that_differ_by_case_only_are_an_error(self):
+        """Their files are the same one on Windows and macOS."""
+        with self.assertRaisesRegex(ValueError, 'Modules "API" and "api" would write the same file'):
+            resolve_module_configs({
+                "extensions": [".py"], "modules": {"API": {"paths": ["a"]}, "api": {"paths": ["b"]}}})
+
+    def test_modules_with_the_same_file_name_in_two_directories_are_accepted(self):
+        resolved = resolve_module_configs({"extensions": [".py"], "modules": {
+            "a": {"paths": ["a"], "output": "a/out.md"}, "b": {"paths": ["b"], "output": "b/out.md"}}})
+        self.assertEqual(list(resolved), ["a", "b"])
+
     def test_assemble_from_config_detects_modules_and_returns_dict(self):
         (self.root / "api").mkdir()
         (self.root / "api" / "main.py").write_text("print('ok')", encoding='utf-8')
