@@ -11,14 +11,29 @@ would convert line endings without saying so, differently on each system.
 """
 
 import codecs
-from dataclasses import dataclass, field
-from typing import BinaryIO, Dict, Optional
+import re
+from dataclasses import dataclass, field, replace
+from itertools import islice
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import chardet
 
 _EOLS = {"lf": "\n", "crlf": "\r\n", "cr": "\r"}
 
 _SAMPLE_SIZE = 65536  # 64KB is enough for chardet, slow on more before 7.0
+
+_BYTE_ORDER_MARKS = [
+    ((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE), "utf-32"),
+    ((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE), "utf-16"),
+]
+
+# In text decoded with "surrogateescape", a run of bytes that are not UTF-8.
+# U+FFFD itself is matched too: see `_decode_damaged_utf8`.
+_INVALID_RUN_RE = re.compile("\ufffd|[\udc80-\udcff]+")
+
+# `coding: x` or `coding=x`, as Python (PEP 263), Emacs and Vim read it
+_CODING_RE = re.compile(rb"coding[:=][ \t]*([-\w.]+)")
+_XML_ENCODING_RE = re.compile(rb"""\s*<\?xml[^>]*?\sencoding\s*=\s*["']([-\w.:]+)["']""")
 
 
 @dataclass(frozen=True)
@@ -31,9 +46,14 @@ class SourceText:
       which ending, so "mixed" comes with "main_eol", the most frequent.
     - "encoding": name of a Python codec. "utf-8-sig" is UTF-8 with a byte
       order mark, which is not in the text.
+    - "invalid": for UTF-8 with bytes that are not, those bytes, in hex.
+      One item per U+FFFD of the text, in order.
+
+    `partial` is for a text only meant to be read: bytes were lost.
     """
     text: str
-    format: Dict[str, str] = field(default_factory=dict)
+    format: Dict[str, Any] = field(default_factory=dict)
+    partial: bool = False
 
 
 class UnrestorableSourceError(ValueError):
@@ -45,10 +65,7 @@ def decode_source(data: bytes) -> SourceText:
     Decode the content of a source file. Raises UnrestorableSourceError if
     `encode_source` could not give `data` back (mixed line endings apart).
     """
-    encoding = _encoding_of(data)
-    text = data.decode(encoding)
-    file_format = {} if encoding == "utf-8" else {"encoding": encoding}
-
+    text, file_format = _decode(data)
     crlf = text.count("\r\n")
     counts = {"lf": text.count("\n") - crlf, "crlf": crlf, "cr": text.count("\r") - crlf}
     found = [eol for eol, count in counts.items() if count]
@@ -60,7 +77,7 @@ def decode_source(data: bytes) -> SourceText:
     return SourceText(text.replace("\r\n", "\n").replace("\r", "\n"), file_format)
 
 
-def encode_source(text: str, file_format: Dict[str, str]) -> bytes:
+def encode_source(text: str, file_format: Dict[str, Any]) -> bytes:
     """
     Inverse of `decode_source`. Raises ValueError (UnicodeEncodeError is
     one) or LookupError if the format is unknown, or if `text`, edited
@@ -71,36 +88,128 @@ def encode_source(text: str, file_format: Dict[str, str]) -> bytes:
         eol = file_format.get("main_eol", "lf")
     if eol not in _EOLS:
         raise ValueError(f"unknown line ending {eol!r}")
-    return text.replace("\n", _EOLS[eol]).encode(file_format.get("encoding", "utf-8"))
+    return _encode(text.replace("\n", _EOLS[eol]), file_format)
 
 
-def _encoding_of(data: bytes) -> str:
-    """A codec that decodes `data` and encodes it back to the same bytes."""
+def has_lost_invalid_bytes(text: str, file_format: Dict[str, Any]) -> bool:
+    """Whether `text`, edited since, no longer says where the "invalid"
+    bytes go: `encode_source` then writes it as it is, without them."""
+    return "invalid" in file_format and text.count("\ufffd") != len(file_format["invalid"])
+
+
+def is_guess(text: str, file_format: Dict[str, Any]) -> bool:
+    """Whether the encoding is neither certain nor declared by the file."""
+    encoding = file_format.get("encoding", "utf-8")
+    marked = encoding in ("utf-8-sig", "utf-16", "utf-32") or text.startswith("\ufeff")
+    return (encoding != "utf-8" and not marked
+            and encoding not in _declared_encodings(text.encode("utf-8")))
+
+
+def describe_doubt(source: SourceText) -> Optional[str]:
+    """What an LLM must know before trusting the text of a file, if anything."""
+    if source.partial:
+        return "encoding not found, some characters are shown as \ufffd"
+    invalid = [run for run in source.format.get("invalid", []) if run != "efbfbd"]
+    if invalid:
+        return f"{len(invalid)} invalid UTF-8 byte sequence(s), shown as \ufffd"
+    if is_guess(source.text, source.format):
+        return (f"not UTF-8, read as {source.format['encoding']}, a guess: "
+                "some characters may be wrong")
+    return None
+
+
+def _decode(data: bytes) -> Tuple[str, Dict[str, Any]]:
+    """Text, line endings untouched, and the format that gives `data` back."""
     try:
-        data.decode("utf-8")
-        return "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
+        if data.startswith(codecs.BOM_UTF8):
+            return data.decode("utf-8-sig"), {"encoding": "utf-8-sig"}
+        return data.decode("utf-8"), {}
     except UnicodeDecodeError:
         pass
 
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        # "utf-16" always writes the byte order of the machine it runs on.
-        # The others leave the byte order mark in the text.
-        candidates = ["utf-16", "utf-16-le", "utf-16-be"]
-    else:
-        start = _first_non_ascii(data)
-        candidates = [_guess_encoding(data[start:start + _SAMPLE_SIZE])]
+    # From the most certain to the least. "utf-16" always writes the byte
+    # order of the machine it runs on; "-le" and "-be" don't, but leave the
+    # byte order mark in the text. A UTF-32 mark starts like a UTF-16 one.
+    marked = next((name for marks, name in _BYTE_ORDER_MARKS if data.startswith(marks)), None)
+    certain = [marked, f"{marked}-le", f"{marked}-be"] if marked else []
+    for encoding in (*certain, *_declared_encodings(data)):
+        text = _decode_exactly(data, encoding)
+        if text is not None:
+            return text, {"encoding": encoding}
 
-    for encoding in filter(None, candidates):
+    damaged = _decode_damaged_utf8(data)
+    if damaged is not None:
+        return damaged
+
+    start = _first_non_ascii(data)
+    guess = _guess_encoding(data[start:start + _SAMPLE_SIZE])
+    if guess is None:
+        raise UnrestorableSourceError("not UTF-8, and its encoding is unknown")
+    text = _decode_exactly(data, guess)
+    if text is None:
+        raise UnrestorableSourceError(
+            f"not UTF-8, and its bytes can't be obtained back from {guess}")
+    return text, {"encoding": guess}
+
+
+def _encode(text: str, file_format: Dict[str, Any]) -> bytes:
+    encoding = file_format.get("encoding", "utf-8")
+    if "invalid" not in file_format or has_lost_invalid_bytes(text, file_format):
+        return text.encode(encoding)
+    runs = [bytes.fromhex(run) for run in file_format["invalid"]]
+    parts = [part.encode("utf-8") for part in text.split("\ufffd")]
+    mark = codecs.BOM_UTF8 if encoding == "utf-8-sig" else b""
+    return mark + b"".join(part + run for part, run in zip(parts, [*runs, b""]))
+
+
+def _decode_exactly(data: bytes, encoding: str) -> Optional[str]:
+    """`data` decoded, if encoding it again gives the same bytes."""
+    try:
+        text = data.decode(encoding)
+        text.encode("utf-8")  # no lone surrogate: it goes in the snapshot
+        return text if text.encode(encoding) == data else None
+    except (UnicodeError, LookupError):  # LookupError: not a text encoding
+        return None
+
+
+def _declared_encodings(data: bytes) -> Iterator[str]:
+    """Encodings a file says it is in, in an XML declaration or, on its
+    first two lines, in a `coding:` comment."""
+    head = data[:4096]
+    lines = re.split(rb"\r\n|\r|\n", head, maxsplit=2)[:2]
+    names = [_XML_ENCODING_RE.match(head), *(_CODING_RE.search(line) for line in lines)]
+    for match in filter(None, names):
         try:
-            text = data.decode(encoding)
-            text.encode("utf-8")  # no lone surrogate: it goes in the snapshot
-            if text.encode(encoding) == data:
-                return encoding
-        except UnicodeError:
+            yield codecs.lookup(match.group(1).decode("ascii")).name
+        except LookupError:
             continue
-    raise UnrestorableSourceError(
-        f"not UTF-8, and its bytes can't be obtained back from {candidates[0]}"
-        if candidates[0] else "not UTF-8, and its encoding is unknown")
+
+
+def _decode_damaged_utf8(data: bytes) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """
+    UTF-8 with some bytes that are not: a file edited once in another
+    encoding, or cut. Reading all of it in that other encoding would show
+    every other accent wrong. Each run of invalid bytes becomes one U+FFFD,
+    and goes in "invalid". So does a U+FFFD the file already has, or it
+    couldn't be told from the others.
+
+    Only if it has at least as many characters that are UTF-8 beyond ASCII
+    as decoding errors: text in another encoding hardly ever does. Errors,
+    not runs: a word in Korean or Thai is one run, with many errors, and a
+    few pairs of its bytes happen to be UTF-8.
+    """
+    encoding = "utf-8-sig" if data.startswith(codecs.BOM_UTF8) else "utf-8"
+    escaped = data.decode(encoding, "surrogateescape")
+    runs = _INVALID_RUN_RE.findall(escaped)
+    errors = data.decode(encoding, "replace").count("\ufffd") - runs.count("\ufffd")
+    valid = sum(c > "\x7f" and not "\udc80" <= c <= "\udcff" for c in escaped)
+    if encoding == "utf-8-sig":
+        valid += 1
+    if valid < errors:
+        return None
+    file_format: Dict[str, Any] = {} if encoding == "utf-8" else {"encoding": encoding}
+    file_format["invalid"] = [run.encode("utf-8", "surrogateescape").hex() for run in runs]
+    return _INVALID_RUN_RE.sub("\ufffd", escaped), file_format
 
 
 def _guess_encoding(sample: bytes) -> Optional[str]:
@@ -125,53 +234,39 @@ def _first_non_ascii(data: bytes) -> int:
     return 0
 
 
-def _is_utf8(stream: BinaryIO) -> bool:
-    decoder = codecs.getincrementaldecoder("utf-8")()
+def _decode_for_display(data: bytes) -> SourceText:
+    """`decode_source` for a text that is not meant to be rebuilt: a file
+    that couldn't be is still shown, with U+FFFD where needed."""
     try:
-        while chunk := stream.read(1024 * 1024):
-            decoder.decode(chunk)
-        decoder.decode(b"", final=True)
-        return True
-    except UnicodeDecodeError:
-        return False
+        return decode_source(data)
+    except UnrestorableSourceError:
+        start = _first_non_ascii(data)
+        encoding = _guess_encoding(data[start:start + _SAMPLE_SIZE]) or "utf-8"
+        text = data.decode(encoding, "replace").replace("\r\n", "\n").replace("\r", "\n")
+        return SourceText(text, partial=True)
 
 
-def detect_encoding(file_path: str) -> str:
-    """
-    Detect the encoding of a file with intelligent fallback. The whole file
-    is checked against UTF-8, without loading it in memory: a byte that
-    isn't UTF-8 may come after any number of ASCII ones.
-    """
-    with open(file_path, 'rb') as f:
-        if _is_utf8(f):
-            return 'utf-8'
-        f.seek(0)
-        start = 0
-        while (chunk := f.read(1024 * 1024)) and chunk.isascii():
-            start += len(chunk)
-        f.seek(start + _first_non_ascii(chunk))
-        return _guess_encoding(f.read(_SAMPLE_SIZE)) or 'utf-8'
+def read_context(file_path: str) -> SourceText:
+    """Read a file shown for context, such as a README. Raises OSError."""
+    with open(file_path, "rb") as f:
+        return _decode_for_display(f.read())
 
 
-def read_file_content(file_path: str, encoding: Optional[str] = None) -> str:
-    """
-    Read the content of a file with automatic encoding detection, for
-    display only: undecodable bytes are replaced. See `decode_source` for a
-    file that `--rebuild` must give back.
-    """
-    try:
-        if encoding is None:
-            encoding = detect_encoding(file_path)
+def read_source_head(file_path: str, max_lines: int) -> SourceText:
+    """The first `max_lines` lines of a file too large to be read whole.
+    Raises OSError."""
+    with open(file_path, "rb") as f:
+        source = _decode_for_display(b"".join(islice(f, max_lines)))
+    # One "line" may hold several if the file has CR line endings
+    lines: List[str] = source.text.split("\n")
+    if len(lines) > max_lines:
+        source = replace(source, text="\n".join(lines[:max_lines]) + "\n")
+    return source
 
-        with open(file_path, 'r', encoding=encoding, errors='replace') as f:
-            return f.read()
 
-    except FileNotFoundError:
-        return f"[ERROR] File not found: {file_path}"
-    except PermissionError:
-        return f"[ERROR] Permission denied: {file_path}"
-    except Exception as e:
-        return f"[ERROR] Error reading file: {str(e)}"
+def read_file_head(file_path: str, max_lines: int) -> str:
+    """Text of `read_source_head`."""
+    return read_source_head(file_path, max_lines).text
 
 
 def write_file_content(file_path: str, content: str, encoding: str = 'utf-8') -> bool:
@@ -185,23 +280,3 @@ def write_file_content(file_path: str, content: str, encoding: str = 'utf-8') ->
     except Exception as e:
         print(f"[ERROR] Error writing file {file_path}: {e}")
         return False
-
-
-def read_file_head(file_path: str, max_lines: int, encoding: Optional[str] = None) -> str:
-    """
-    Read only the first N lines of a file.
-    """
-    if encoding is None:
-        encoding = detect_encoding(file_path)
-
-    lines = []
-    try:
-        with open(file_path, 'r', encoding=encoding, errors='replace') as f:
-            for _ in range(max_lines):
-                line = f.readline()
-                if not line:
-                    break
-                lines.append(line)
-        return "".join(lines)
-    except Exception as e:
-        return f"[ERROR] Error reading file head: {str(e)}"

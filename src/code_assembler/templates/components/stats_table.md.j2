@@ -1,6 +1,19 @@
 ## Stats
 
 **{{ total_files }}** files | **{{ total_lines }}** lines | ~**{{ estimated_tokens }}** tokens | Extensions: {{ extensions | join(', ') }}
-{% if skipped_count > 0 %}
-Skipped: {{ skipped_count }} file(s)
+{% if skipped_files %}
+
+Skipped, not in this document: {{ skipped_files | length }} file(s)
+
+{% for file in skipped_files %}
+- {{ file }}
+{% endfor %}
+{% endif %}
+{% if doubtful_files %}
+
+Text to be careful with: {{ doubtful_files | length }} file(s)
+
+{% for file in doubtful_files %}
+- {{ file }}
+{% endfor %}
 {% endif %}

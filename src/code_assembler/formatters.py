@@ -165,7 +165,8 @@ class MarkdownFormatter:
             "max_depth": stats.max_depth,
             "paths": config.paths,
             "exclude_patterns": config.exclude_patterns[:10],
-            "skipped_count": len(stats.skipped_files)
+            "skipped_files": stats.skipped_files,
+            "doubtful_files": stats.doubtful_files,
         }
         return self.render("components/stats_table.md.j2", data)
 

@@ -8,9 +8,9 @@ from a generated Markdown snapshot, using the embedded JSON metadata.
 import json
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from .file_io import encode_source
+from .file_io import encode_source, has_lost_invalid_bytes, is_guess
 from .utils import bytes_sha256
 
 # Matches only the exact, static last line core.py appends when it
@@ -178,21 +178,27 @@ class CodebaseRebuilder:
         last_closing = closing_candidates[-1]
         return search_zone[:last_closing.start()]
 
-    def _format_warnings(self, rel_path: str, data: bytes, file_format: Dict[str, str]) -> List[str]:
+    def _format_warnings(
+            self, rel_path: str, content: str, data: bytes, file_format: Dict[str, Any]) -> List[str]:
         """What may be wrong in a file written with `file_format`."""
         warnings = []
         if file_format.get("eol") == "mixed":
             warnings.append(
                 f"Warning: {rel_path} had mixed line endings, now "
                 f"{file_format.get('main_eol', 'lf').upper()} throughout.")
-        encoding = file_format.get("encoding", "utf-8")
-        if (encoding not in ("utf-8", "utf-8-sig")
-                and self.metadata.get("hashes", {}).get(rel_path) != bytes_sha256(data)):
-            # The encoding is a guess. Unmodified, the bytes are right even
-            # if it's wrong; but a character added since was encoded with it.
+        if has_lost_invalid_bytes(content, file_format):
             warnings.append(
-                f"Warning: {rel_path} is not the original file any more, and was written "
-                f"in {encoding}, a guess made at assembly time: check its accented characters.")
+                f"Warning: {rel_path} had invalid UTF-8 bytes, shown as \ufffd. Some were added "
+                "or removed since, so it was written as it is, without the original bytes.")
+        if (is_guess(content, file_format)
+                and self.metadata.get("hashes", {}).get(rel_path) != bytes_sha256(data)):
+            # Unmodified, the bytes are right even if the guess is wrong;
+            # but a character added since was encoded with it. Same thing
+            # if the encoding declared by the file was changed.
+            warnings.append(
+                f"Warning: {rel_path} is not the original file any more, and was written in "
+                f"{file_format['encoding']}, which it doesn't declare: check its accented "
+                "characters.")
         return warnings
 
     def rebuild(self) -> Tuple[int, List[str]]:
@@ -244,7 +250,7 @@ class CodebaseRebuilder:
                     data = encode_source(content, file_format)
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     target_path.write_bytes(data)
-                    errors.extend(self._format_warnings(rel_path, data, file_format))
+                    errors.extend(self._format_warnings(rel_path, content, data, file_format))
 
                 # Check for truncation warning — anchored suffix match,
                 # see _TRUNCATION_SUFFIX_RE for why a bare substring

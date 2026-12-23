@@ -105,7 +105,7 @@ An unmodified file comes back with the same bytes: line endings (LF, CRLF, CR), 
 - **Mixed line endings:** the most frequent one is used throughout. Both the assembly and `--rebuild` say so.
 - **Markdown files that look like a snapshot:** a heading with a path in backticks followed by a code block, or a `README context` heading, is taken for the start of another file. The file may be cut there or left out, **not always with a message**.
 
-A file that isn't UTF-8 is read with a guessed encoding, and reported: it comes back intact if unmodified, but some characters may be wrong in the snapshot. If its bytes couldn't be restored, it is left out, with a message.
+A file that isn't UTF-8 also comes back intact if unmodified. It is read in the encoding it declares (`# -*- coding: … -*-`, `<?xml encoding="…"?>`), or else in a guessed one, and then some characters may be wrong in the snapshot. In a UTF-8 file with a few invalid bytes, those are shown as `�`. If its bytes couldn't be restored, a file is left out. The *Stats* section of the snapshot names all of these files, and the ones left out for another reason, such as their size.
 
 ### 4. Compress a Dependency (The "Skeleton" Workflow)
 Generate a lightweight snapshot of a third-party package — full structure, minimal tokens:

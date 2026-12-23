@@ -10,24 +10,34 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Set, Dict
+from typing import Any, Dict, List, Optional, Set
 
 from .analyzers import ArchitectureAnalyzer
 from .config import AssemblerConfig, FileEntry, CodebaseStats
 from .constants import README_FILENAMES, EMOJI
 from .file_io import (
-    UnrestorableSourceError, decode_source, detect_encoding, read_file_content, read_file_head,
+    SourceText, UnrestorableSourceError, decode_source, describe_doubt, read_context,
+    read_source_head,
 )
 from .formatters import MarkdownFormatter
 from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256, bytes_sha256, warn
 
 
 def _display_path(file_path: str) -> str:
-    """Shortest unambiguous path for a message."""
+    """Shortest unambiguous path for a message on stderr."""
     try:
         return os.path.relpath(file_path)
     except ValueError:  # other drive (Windows)
         return file_path
+
+
+def _shared_path(file_path: str) -> str:
+    """Path for the snapshot itself, which must not depend on the machine:
+    never absolute."""
+    try:
+        return os.path.relpath(file_path).replace('\\', '/')
+    except ValueError:  # other drive (Windows)
+        return Path(file_path).name
 
 
 class CodebaseAssembler:
@@ -119,12 +129,9 @@ class CodebaseAssembler:
                 if self.config.truncate_large_files:
                     limit = self.config.truncation_limit_lines
                     digest = file_sha256(file_path)
-                    encoding = detect_encoding(file_path)
-                    if encoding != 'utf-8':
-                        warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, "
-                             "a guess: some characters may be wrong.")
-                    content = read_file_head(file_path, limit, encoding)
-                    content += (
+                    source = read_source_head(file_path, limit)
+                    self._report_doubt(file_path, source)
+                    content = source.text + (
                         f"\n\n# ... [TRUNCATED] ...\n"
                         f"# Content truncated because > {self.config.max_file_size_mb}MB.\n"
                         f"# Only the first {limit} lines are shown for context."
@@ -133,25 +140,26 @@ class CodebaseAssembler:
                     if self.config.show_progress:
                         print(f"  {EMOJI['warning']}  Truncated (too large): {Path(file_path).name}")
                 else:
-                    self.stats.skip_file(file_path, f"too large: {size_mb:.1f}MB")
+                    self.stats.skip_file(
+                        _shared_path(file_path), f"too large: {size_mb:.1f}MB")
                     return False
             else:
                 data = Path(file_path).read_bytes()
                 digest = bytes_sha256(data)
                 source = decode_source(data)
                 content, file_format = source.text, source.format
-                self._warn_about_format(file_path, file_format)
+                self._report_doubt(file_path, source)
+                self._warn_about_line_endings(file_path, file_format)
 
         except UnrestorableSourceError as e:
             warn(f"{_display_path(file_path)}: left out of the snapshot: {e}.")
-            self.stats.skip_file(file_path, str(e))
+            self.stats.skip_file(_shared_path(file_path), str(e))
             return False
         except OSError as e:
-            self.stats.skip_file(file_path, f"system error: {e}")
-            return False
-
-        if is_truncated and content.startswith("[ERROR]"):
-            self.stats.skip_file(file_path, "read error")
+            # str(e) holds the path as the system knows it: for stderr only
+            warn(f"{_display_path(file_path)}: left out of the snapshot: {e}.")
+            self.stats.skip_file(
+                _shared_path(file_path), f"read error: {e.strerror or type(e).__name__}")
             return False
 
         # Compression injection — skipped for truncated files to avoid double-mangling
@@ -178,14 +186,21 @@ class CodebaseAssembler:
 
         return True
 
+    def _report_doubt(self, file_path: str, source: SourceText) -> None:
+        """
+        Say, on stderr and in the snapshot, that a text may be wrong. An
+        encoding that is certain is only reported on stderr.
+        """
+        doubt = describe_doubt(source)
+        encoding = source.format.get("encoding", "utf-8")
+        if doubt:
+            warn(f"{_display_path(file_path)}: {doubt}.")
+            self.stats.doubt_file(_shared_path(file_path), doubt)
+        elif not encoding.startswith("utf-8"):
+            warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, as the file says.")
+
     @staticmethod
-    def _warn_about_format(file_path: str, file_format: Dict[str, str]) -> None:
-        """Say what the reader of the snapshot, or a rebuild, may get wrong."""
-        encoding = file_format.get("encoding", "utf-8")
-        if encoding not in ("utf-8", "utf-8-sig"):
-            warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, a guess: some "
-                 "characters may be wrong in the snapshot. Unmodified, the file is still "
-                 "rebuilt with its original bytes.")
+    def _warn_about_line_endings(file_path: str, file_format: Dict[str, Any]) -> None:
         if file_format.get("eol") == "mixed":
             warn(f"{_display_path(file_path)}: mixed line endings, a snapshot can't say which "
                  f"line has which: a rebuild will use {file_format['main_eol'].upper()} "
@@ -196,12 +211,15 @@ class CodebaseAssembler:
         for readme_name in README_FILENAMES:
             readme_path = os.path.join(dir_path, readme_name)
             if os.path.exists(readme_path) and not should_exclude(readme_path, self.config.exclude_patterns):
-                content = read_file_content(readme_path)
-                if not content.startswith("[ERROR]"):
-                    self.content_buffer.append(self.formatter.format_readme_context(content, depth))
-                    if self.config.show_progress:
-                        print(f"  {EMOJI['readme']}  README found: {readme_name}")
-                    return True
+                try:
+                    source = read_context(readme_path)
+                except OSError:
+                    continue
+                self._report_doubt(readme_path, source)
+                self.content_buffer.append(self.formatter.format_readme_context(source.text, depth))
+                if self.config.show_progress:
+                    print(f"  {EMOJI['readme']}  README found: {readme_name}")
+                return True
         return False
 
     def process_directory(self, dir_path: str, depth: int = 0) -> None:
@@ -228,7 +246,7 @@ class CodebaseAssembler:
                     self.toc_entries.append(FileEntry(path=str(item), type='dir', depth=depth))
                     self.process_directory(str(item), depth + 1)
         except PermissionError:
-            self.stats.skip_file(str(current_path), "permission denied")
+            self.stats.skip_file(_shared_path(str(current_path)), "permission denied")
 
     def assemble(self) -> str:
         """Assemble the complete codebase into a single Markdown string."""

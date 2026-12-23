@@ -105,12 +105,18 @@ class TestUnmodifiedFilesComeBackIdentical(RoundTripTestCase):
         "cp1250.py": "# zażółć gęślą jaźń\nx = 'łódź'\n".encode("cp1250"),
         "shift_jis.py": "# 日本語のコメントです。設定を確認する\nx = 1\n".encode("shift_jis"),
         "utf16_le.py": codecs.BOM_UTF16_LE + "x = 'été'\r\n".encode("utf-16-le"),
+        "utf32_le.py": codecs.BOM_UTF32_LE + "x = 'été'\n".encode("utf-32-le"),
         "utf16_be.py": codecs.BOM_UTF16_BE + "x = 'été'\r\n".encode("utf-16-be"),
         # The first 64 KB are ASCII: only those used to be looked at, and
         # the accent came out as U+FFFD, lost
         "latin1_after_64_kb.py": b"x = 1\n" * 12_000 + "# été\n".encode("latin-1"),
         # Beyond what recent versions of chardet read by default
         "latin1_after_1_mb.py": b"x = 1\n" * 200_000 + "# été\n".encode("latin-1"),
+        # A C file in UTF-8, edited once in Latin-1
+        "damaged_utf8.py": "/* © 2004 */\r\n".encode("utf-8") + b"/* \xe9t\xe9 \xe2\x82 */\r\n"
+                           + "/* « déjà » \ufffd */\r\n".encode("utf-8"),
+        "damaged_utf8_bom.py": codecs.BOM_UTF8 + b"x = 1  # \xe9\n",
+        "declared.py": "# -*- coding: latin-1 -*-\nx = '©'\n".encode("latin-1"),
         # Line breaks for str.splitlines(), not for a text file
         "other_separators.py": "a = '\x85 \u2028 \x0b \x0c \x1c'\n".encode("utf-8"),
     }
@@ -275,6 +281,169 @@ class TestWhatCannotComeBackIsSaid(RoundTripTestCase):
         self.assertEqual(len(messages), 1)
         self.assertIn("src/a.py", messages[0])
         self.assertIn("cp720", messages[0])
+
+
+class TestWhatTheLlmReads(RoundTripTestCase):
+
+    def _stats(self, snapshot):
+        text = snapshot.read_text(encoding="utf-8")
+        return text[text.index("## Stats"):text.index("source files follow below")]
+
+    def test_utf8_with_a_stray_byte_stays_readable_and_comes_back(self):
+        """
+        A C file in UTF-8 with one Latin-1 byte. It was left out, or read
+        in another encoding, which turned every © into Â©. It is read as
+        UTF-8, the stray byte is shown as U+FFFD, and `formats` keeps it.
+        """
+        data = "/* © 2004 Acme, © 2009 */\n".encode("utf-8") + b"/* caf\xe9 */\n"
+        snapshot, err, stats = self._assemble({"a.py": data})
+        text = snapshot.read_text(encoding="utf-8")
+        self.assertIn("/* © 2004 Acme, © 2009 */\n/* caf\ufffd */", text)
+        self.assertEqual(self._metadata(snapshot)["formats"], {"src/a.py": {"invalid": ["e9"]}})
+        self.assertEqual(stats.skipped_files, [])
+        self.assertIn("1 invalid UTF-8 byte sequence(s)", err)
+        self.assertIn("`src/a.py`: 1 invalid UTF-8 byte sequence(s)", self._stats(snapshot))
+        self.assertEqual(self._rebuild(snapshot), ({"a.py": data}, []))
+
+        # Edited elsewhere: the byte is still put back in its place
+        self._edit(snapshot, "2009 */", "2009, © 2026 */")
+        rebuilt, messages = self._rebuild(snapshot)
+        self.assertEqual(rebuilt["a.py"], data.replace(b"2009 */", "2009, © 2026 */".encode("utf-8")))
+        self.assertEqual(messages, [])
+
+    def test_a_replaced_stray_byte_is_written_as_the_llm_wrote_it(self):
+        """
+        The LLM guesses the missing letter: one U+FFFD less, and no way to
+        tell which bytes the others stand for. The text is written as it
+        is, with a warning.
+        """
+        data = "# © déjà\n".encode("utf-8") + b"# caf\xe9, th\xe9\n"
+        snapshot, _, _ = self._assemble({"a.py": data})
+        self._edit(snapshot, "caf\ufffd", "café")
+        rebuilt, messages = self._rebuild(snapshot)
+        self.assertEqual(rebuilt["a.py"], "# © déjà\n# café, th\ufffd\n".encode("utf-8"))
+        self.assertEqual(len(messages), 1)
+        self.assertIn("src/a.py had invalid UTF-8 bytes", messages[0])
+
+    def test_text_in_another_encoding_is_not_taken_for_damaged_utf8(self):
+        """
+        Shown as U+FFFD, it would be unreadable. In EUC-KR, the word for
+        "check" is C8 AE C0 CE: the first two bytes happen to be UTF-8, and
+        the others are one run, but two errors.
+        """
+        for text, encoding in ((FRENCH, "iso8859-1"), ("# 확인\n", "euc_kr")):
+            with self.subTest(encoding=encoding), patch(
+                    "code_assembler.file_io.chardet.detect", return_value={"encoding": encoding}):
+                snapshot, _, _ = self._assemble({"a.py": text.encode(encoding)})
+                self.assertNotIn("\ufffd", snapshot.read_text(encoding="utf-8"))
+                self.assertNotIn("invalid", self._metadata(snapshot)["formats"]["src/a.py"])
+
+    def test_the_encoding_a_file_declares_is_used_before_guessing(self):
+        """
+        A Latin-1 file with only a © was taken for cp720, and the LLM read
+        another character, although the file says what it is in. No guess is
+        mentioned, and an accent added since is written without a warning.
+        """
+        files = {
+            "python.py": "# -*- coding: latin-1 -*-\n# © 2004\nx = 1\n",
+            "vim.py": "#!/usr/bin/env python\n# vim: set fileencoding=latin-1 :\n# © 2004\nx = 1\n",
+            "xml.py": "<?xml version='1.0' encoding='ISO-8859-1'?>\n<a>© 2004</a>\nx = 1\n",
+        }
+        with patch("code_assembler.file_io.chardet.detect", return_value={"encoding": "CP720"}):
+            snapshot, err, stats = self._assemble(
+                {name: text.encode("latin-1") for name, text in files.items()})
+        self.assertEqual(snapshot.read_text(encoding="utf-8").count("© 2004"), 3)
+        self.assertEqual({f["encoding"] for f in self._metadata(snapshot)["formats"].values()},
+                         {"iso8859-1"})
+        self.assertEqual(err.count("read as iso8859-1, as the file says"), 3)
+        self.assertNotIn("guess", err)
+        self.assertEqual(stats.doubtful_files, [])
+
+        self._edit(snapshot, "# -*- coding: latin-1 -*-\n# © 2004", "# -*- coding: latin-1 -*-\n# été")
+        rebuilt, messages = self._rebuild(snapshot)
+        self.assertEqual(rebuilt["python.py"],
+                         files["python.py"].replace("© 2004", "été").encode("latin-1"))
+        self.assertEqual(messages, [])
+
+    def test_a_wrong_declaration_is_ignored(self):
+        """Declared UTF-8 but isn't, declared as something Python doesn't
+        know, or that is not a text encoding: the bytes decide."""
+        for name in ("utf-8", "ascii", "klingon", "hex"):
+            with self.subTest(declared=name):
+                data = f"# coding: {name}\n{FRENCH}".encode("latin-1")
+                with patch("code_assembler.file_io.chardet.detect",
+                           return_value={"encoding": "ISO-8859-1"}):
+                    snapshot, err, _ = self._assemble({"a.py": data})
+                self.assertIn("a guess", err)
+                self.assertEqual(self._rebuild(snapshot)[0]["a.py"], data)
+
+    def test_a_changed_declaration_is_reported(self):
+        """An LLM "modernizes" the declaration, but the file is still
+        written in its encoding: Python would refuse to read it."""
+        snapshot, _, _ = self._assemble(
+            {"a.py": "# -*- coding: latin-1 -*-\nx = '©'\n".encode("latin-1")})
+        self._edit(snapshot, "coding: latin-1", "coding: utf-8")
+        _, messages = self._rebuild(snapshot)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("written in iso8859-1, which it doesn't declare", messages[0])
+
+    def test_the_snapshot_names_the_files_to_be_careful_with(self):
+        """
+        The snapshot gave the number of skipped files only, and nothing
+        about encodings: an LLM couldn't know what it was missing or
+        misreading. Relative paths only: the document is shared.
+        """
+        with patch("code_assembler.file_io.chardet.detect",
+                   side_effect=lambda data: {"encoding": "CP720" if b"2004" in data else None}):
+            snapshot, _, _ = self._assemble({
+                "ok.py": b"x = 1\n",
+                "guessed.py": "# \xa9 2004\n".encode("latin-1"),
+                "damaged.py": "# © ".encode("utf-8") + b"\xe9\n",
+                "unknown.py": FRENCH.encode("latin-1"),
+                "large.py": b"x = 1\n" * 40_000,
+            }, max_file_size_mb=0.1, truncate_large_files=False)
+        stats = self._stats(snapshot)
+        self.assertIn("Skipped, not in this document: 2 file(s)", stats)
+        self.assertIn("- `src/large.py`: too large: 0.2MB\n", stats)
+        self.assertIn("- `src/unknown.py`: not UTF-8, and its encoding is unknown\n", stats)
+        self.assertIn("Text to be careful with: 2 file(s)", stats)
+        self.assertIn("- `src/guessed.py`: not UTF-8, read as cp720, a guess", stats)
+        self.assertIn("- `src/damaged.py`: 1 invalid UTF-8 byte sequence(s)", stats)
+        self.assertNotIn("ok.py", stats)
+        self.assertNotIn(str(self.tmp), stats)
+        self.assertNotIn(self.tmp.as_posix(), stats)
+
+    def test_a_read_error_does_not_put_an_absolute_path_in_the_snapshot(self):
+        """The system's message holds the path it was given, which is
+        absolute if the configuration says so."""
+        bad = self.tmp / "src" / "locked.py"
+        real = Path.read_bytes
+
+        def read_bytes(path):
+            if path.name == "locked.py":
+                raise PermissionError(13, "Permission denied", str(bad))
+            return real(path)
+
+        with patch.object(Path, "read_bytes", read_bytes):
+            snapshot, err, _ = self._assemble({"locked.py": b"x = 1\n", "ok.py": b"x = 1\n"})
+        self.assertIn("- `src/locked.py`: read error: Permission denied\n", self._stats(snapshot))
+        self.assertNotIn(str(self.tmp), self._stats(snapshot))
+        self.assertIn("locked.py: left out", err)
+
+    def test_the_head_of_a_large_file_is_read_with_the_same_rules(self):
+        """
+        A truncated file is not rebuilt, but the LLM reads its first lines:
+        declared encoding, damaged UTF-8 and line endings count there too.
+        """
+        body = b"x = 1\r" * 40_000
+        snapshot, err, _ = self._assemble({
+            "declared.py": "# coding: latin-1\r# © 2004\r".encode("latin-1") + body,
+            "damaged.py": "# © ".encode("utf-8") + b"\xe9\r" + body,
+        }, max_file_size_mb=0.1, truncate_large_files=True, truncation_limit_lines=3)
+        text = snapshot.read_text(encoding="utf-8")
+        self.assertIn("# coding: latin-1\n# © 2004\nx = 1\n\n\n# ... [TRUNCATED]", text)
+        self.assertIn("# © \ufffd\nx = 1\nx = 1\n\n\n# ... [TRUNCATED]", text)
+        self.assertIn("damaged.py: 1 invalid", err)
 
 
 class TestSnapshotsWithoutFormats(RoundTripTestCase):

@@ -43,6 +43,12 @@ to confirm what you're looking at or how to act on it. A hidden
 file is what `--rebuild` actually parses; the frontmatter is there so you
 don't have to go looking for it.
 
+Before relying on the content, read the `## Stats` section: it names the
+files that were left out, and those whose text may be wrong because their
+encoding was guessed or some of their bytes are invalid. If you edit a
+file with `�` in it, leave those characters where they are: they stand
+for bytes that `--rebuild` puts back.
+
 If the frontmatter also has a `module:` field, the file is one output of a
 multi-module (monorepo) batch — see the `modules` section below for what
 that implies.
