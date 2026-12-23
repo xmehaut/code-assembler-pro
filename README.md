@@ -346,11 +346,12 @@ Run it with:
 code-assembler --config assembler_config.json
 ```
 
-**CLI flags override the JSON file, not the other way around** — any flag passed alongside `--config` wins over the matching JSON key:
+**CLI flags override the JSON file, not the other way around** — any flag passed alongside `--config` wins over the matching JSON key, and paths replace `paths`. One exception: `--exclude` *adds* its patterns to `exclude_patterns`, so that nothing the file excludes gets out:
 ```bash
 code-assembler --config base_config.json --compress --since last_snapshot.md
+code-assembler --config base_config.json --exclude secrets --output for_review.md
 ```
-Handy for keeping one stable base config and only varying what changes per run. Note that `--since` is never a JSON key itself — delta mode always comes from this flag, config file or not.
+Handy for keeping one stable base config and only varying what changes per run. Note that `--since` is never a JSON key itself — delta mode always comes from this flag, config file or not. `--save-config` can't be combined with `--config`.
 
 ### 🗂️ Monorepo Assembly (`modules`)
 

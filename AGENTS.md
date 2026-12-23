@@ -193,13 +193,15 @@ template outside of `package-data`, an undeclared dependency) is checked by
 
 **CLI + `--config`: overrides must be forwarded explicitly — except for a
 `modules` config, where they're rejected outright.**
-The `--config file.json` + additional CLI flags pattern (`--compress`,
-`--since`, `--description`) is fragile by design: a CLI flag does NOT
-automatically apply on top of the JSON. Any new option must be explicitly
-passed through to `assemble_from_config`, with the CLI value taking
-precedence over the JSON value. This is already the case for `--compress`,
-`--since`, and `--description`; if you add a CLI option, verify that this
-forwarding exists for it too.
+With `--config`, an option of the command line applies on top of the JSON
+only if it is forwarded to `assemble_from_config`. `-x` was not: `--config
+c.json -x secret` excluded nothing, without a word. So `_CONFIG_KEYS`
+(cli.py) maps every option that has a key in a config, and
+`test_every_option_is_forwarded_or_refused` fails for a new option that is
+neither there nor in its short list of unrelated ones. Only what is really
+typed counts (`typed_options`): a default value of the parser must not
+replace the one of the config. The value typed wins, except for `-x`, which
+adds its patterns: replacing them would let out what the config excludes.
 The one deliberate exception: if the config contains a `"modules"` key,
 `assemble_from_config` raises instead of forwarding *any* CLI override —
 there's no single module a flag like `--compress` should apply to, and

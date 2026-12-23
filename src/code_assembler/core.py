@@ -648,7 +648,9 @@ def assemble_from_config(
 
     CLI flags passed as keyword arguments take precedence over values
     in the JSON config file. This allows combining --config with flags
-    like --compress without modifying the config file.
+    like --compress without modifying the config file. Except for
+    `exclude_patterns`, added to those of the file: replacing them would
+    let out what the file excludes.
 
     Returns the assembled Markdown content (str) for a normal, single-
     output config. Returns a batch summary dict instead — see
@@ -678,7 +680,7 @@ def assemble_from_config(
                 '--since is not supported with a "modules" config — run it '
                 'against a single module\'s own output file instead'
             )
-        # Same reasoning for CLI overrides (--compress, --description, …):
+        # Same reasoning for CLI overrides (--compress, --exclude, a path, …):
         # silently applying them to every module, or to none, would both be
         # guesses. A module that wants --compress declares "compress": true
         # itself (or inherits it from the config root, per §3).
@@ -694,6 +696,8 @@ def assemble_from_config(
     # so that a bare --compress=False doesn't accidentally disable JSON compress:true
     for key, value in cli_overrides.items():
         if value is not None:
+            if key == "exclude_patterns":
+                value = [*(config_data.get(key) or []), *value]
             config_data[key] = value
 
     return assemble_codebase(since=since, **config_data)

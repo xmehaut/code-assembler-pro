@@ -115,7 +115,8 @@ previous run is left as it is.
 ## 11. What a `modules` config refuses
 
 - `--since`: there is no single snapshot to compare N outputs with.
-- CLI overrides (`--compress`, `--description`): there is no single module to apply them to. Set the key in the JSON.
+- CLI overrides, that is, paths and any option that changes a key of the config (`--exclude`, `--ext`, `--output`,
+  `--compress`, `--description`…): there is no single module to apply them to. Set the key in the JSON.
 - `--clip`: there is no single text to copy.
 
 They are refused with a message, never guessed at. `--rebuild` works on each output file, as on any snapshot.
