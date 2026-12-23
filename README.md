@@ -178,7 +178,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |
 | `--compress` / `-z` | **(v4.5)** Leave the bodies of the functions out |
-| `--compress-level` | **(v4.5)** `signatures` (default) or `docstrings_only` |
+| `--compress-level` | **(v4.5)** `signatures` (default), or `summaries`: only the first line of the docstrings (Python) |
 | `--interactive` / `-i` | Launch the interactive wizard |
 | `--description` | Free-text description embedded in the frontmatter |
 | `--config` / `-c` | Load a JSON configuration file |
@@ -226,6 +226,7 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
 ```
 
 - **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte. In the other languages, a body becomes `{ /* ... */ }`, or `{}` if it is a mere expression (`x => x * 2`). A map is always valid code.
+- **`--compress-level summaries`** keeps only the first line of each docstring, in Python: the map of a well-documented project is about a third shorter.
 - **A file that is left whole is named**, with the reason, on stderr and under *Stats*: a missing parser, a language that isn't supported, or a syntax error in Python. For the other languages, a map is made even if the parser doesn't understand everything (a C macro, say), and the file is named too.
 
 **Language support:**
@@ -352,7 +353,7 @@ Only `paths` and `extensions` are required — every other key falls back to the
 | `truncation_limit_lines` | `500` | |
 | `show_progress` | `true` | |
 | `compress` | `false` | |
-| `compress_level` | `"signatures"` | Only other value currently accepted is `"docstrings_only"`, reserved for a future stricter mode |
+| `compress_level` | `"signatures"` | Or `"summaries"`: only the first line of the docstrings (Python) |
 
 Run it with:
 ```bash

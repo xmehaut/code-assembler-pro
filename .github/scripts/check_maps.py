@@ -46,15 +46,18 @@ def functions(source: str) -> list:
     return [node for node in python_definitions(parse_python(source)) if isinstance(node, FUNCTIONS)]
 
 
-def without_bodies(source: str) -> tuple:
+def without_bodies(source: str, summaries: bool = False) -> tuple:
     """(the program, without the bodies; how many functions have one)"""
     tree, left = parse_python(source), 0
-    for node in python_definitions(tree):
+    for node in [tree, *python_definitions(tree)]:
+        docstring = [] if ast.get_docstring(node) is None else node.body[:1]
         if isinstance(node, FUNCTIONS):
-            docstring = [] if ast.get_docstring(node) is None else node.body[:1]
             body = node.body[len(docstring):]
             left += [ast.dump(statement) for statement in body] != ["Expr(value=Constant(value=Ellipsis))"]
             node.body = docstring
+        lines = ast.get_docstring(node).strip().split("\n") if docstring else []
+        if summaries and len(lines) > 1:
+            docstring[0].value.value = lines[0].rstrip() + " ..."
     return ast.dump(tree), left
 
 
@@ -104,18 +107,20 @@ def edited(source: str, place: str) -> str:
 
 
 def check_python(source: str, name: str, compressor: CodeCompressor) -> list:
-    result = compressor.map(source, name)
-    if result.whole:
-        return [f"left whole: {result.whole}"]
-    try:
-        program, left = without_bodies(result.text)
-    except SyntaxError as error:
-        return [f"the map is not valid Python: {error}"]
     problems = []
-    if program != without_bodies(source)[0]:
-        problems.append("the map is not the same program")
-    if left:
-        problems.append(f"{left} bodies left")
+    for level in ("summaries", "signatures"):
+        compressor.level = level
+        result = compressor.map(source, name)
+        if result.whole:
+            return [f"left whole: {result.whole}"]
+        try:
+            program, left = without_bodies(result.text)
+        except SyntaxError as error:
+            return [f"the map is not valid Python ({level}): {error}"]
+        if program != without_bodies(source, level == "summaries")[0]:
+            problems.append(f"the map is not the same program ({level})")
+        if left:
+            problems.append(f"{left} bodies left ({level})")
     for place in PLACES:
         change = edited(source, place)
         try:

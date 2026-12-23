@@ -75,7 +75,7 @@ class CodebaseAssembler:
         self.compressor = None
         if config.compress:
             from .compressor import CodeCompressor
-            self.compressor = CodeCompressor(config.extensions)
+            self.compressor = CodeCompressor(config.extensions, config.compress_level)
         # {what the compression did not do: paths, for stderr}
         self._not_compressed: Dict[str, List[str]] = {}
 

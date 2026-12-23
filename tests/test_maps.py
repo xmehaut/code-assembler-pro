@@ -22,8 +22,8 @@ from code_assembler.core import assemble_codebase
 
 class TestPythonMap(unittest.TestCase):
 
-    def map(self, source):
-        compressor = CodeCompressor([".py"])
+    def map(self, source, level="signatures"):
+        compressor = CodeCompressor([".py"], level)
         result = compressor.map(source, "a.py")
         self.assertIsNone(result.whole)
         ast.parse(result.text)
@@ -105,6 +105,24 @@ class TestPythonMap(unittest.TestCase):
             CodeCompressor([".py"]).map('def f():\n    return "\\d"\n', "a.py")
         self.assertEqual(caught, [])
 
+    def test_summaries(self):
+        """The first line of the docstrings, and " ..." if there are others."""
+        for docstring, expected in {
+            '"""Doc."""': '"""Doc."""',
+            '"""Doc.\n    """': '"""Doc.\n    """',
+            '"""Doc.\n\n    More."""': '"""Doc. ..."""',
+            '"""\n    Doc.\n    More.\n    """': '"""Doc. ..."""',
+            "'''It\\'s \"it\".\n    More.'''": '"""It\'s "it". ..."""',
+            "'''A \"\"\"quote\"\"\".\n    More.'''": '"""A \\"\\"\\"quote\\"\\"\\". ..."""',
+            'r"""a\\b\n    More."""': '"""a\\\\b ..."""',
+            '"a" "\\nMore"': '"""a ..."""',
+            '"a\\x1b\\nMore"': "'a\\x1b ...'",
+        }.items():
+            for start, end in (("def f():\n    ", "\n    ..."), ("class C:\n    ", ""), ("", "")):
+                with self.subTest(docstring=docstring, start=start):
+                    self.assertEqual(self.map(f"{start}{docstring}{end}\n", "summaries"), f"{start}{expected}{end}\n")
+                    self.assertIn(docstring, self.map(f"{start}{docstring}{end}\n"))
+
 
 class TestCompressedSnapshot(unittest.TestCase):
 
@@ -169,6 +187,16 @@ class TestCompressedSnapshot(unittest.TestCase):
         snapshot, errors = self.assemble({"src/doc.md": "# Doc\n"}, compress=False)
         self.assertNotIn("ompressed", snapshot)
         self.assertEqual(errors, "")
+
+    def test_the_level(self):
+        files = {"src/a.py": 'def f():\n    """Doc.\n\n    More."""\n'}
+        self.assertIn("More.", self.assemble(files)[0])
+        self.assertNotIn("More.", self.assemble(files, compress_level="summaries")[0])
+        snapshot, errors = self.assemble(files, compress_level="docstrings_only")
+        self.assertIn("More.", snapshot)
+        self.assertIn('"docstrings_only" never did anything', errors)
+        with self.assertRaisesRegex(ValueError, "signatures, summaries"):
+            self.assemble(files, compress_level="other")
 
 
 if __name__ == "__main__":

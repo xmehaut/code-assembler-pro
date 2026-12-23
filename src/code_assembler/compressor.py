@@ -23,6 +23,7 @@ can install them selectively.
 
 import ast
 import importlib
+import inspect
 import io
 import re
 import tokenize
@@ -146,14 +147,17 @@ class CodeCompressor:
     package to be installed. Missing packages are reported once at startup.
     """
 
-    def __init__(self, extensions: List[str]):
+    def __init__(self, extensions: List[str], level: str = "signatures"):
         """
         Initialise the compressor and load only the parsers needed.
 
         Args:
             extensions: Normalised extensions from AssemblerConfig
                         (e.g. ['.py', '.js', '.ts']).
+            level: "signatures", or "summaries" to keep only the first line of
+                   the docstrings (Python).
         """
+        self.level = level
         self.parsers: Dict[str, object] = {}
         self._missing_packages: List[str] = []
         self._load_parsers(extensions)
@@ -221,7 +225,7 @@ class CodeCompressor:
         lang = self._ext_to_lang(extension)
         try:
             if lang == "python":
-                return Compressed(_python_map(content))
+                return Compressed(_python_map(content, self.level == "summaries"))
             if lang in self.parsers:
                 return self._treesitter_map(content, lang)
         except SyntaxError as error:
@@ -319,14 +323,20 @@ def python_definitions(tree: ast.AST) -> Iterator[ast.stmt]:
                 nodes.append(child)
 
 
-def _python_map(source: str) -> str:
+def _python_map(source: str, summaries: bool = False) -> str:
     tree = parse_python(source)
     lines = _Lines(source.encode("utf-8"))
     edits: List[_Edit] = []
-    for node in python_definitions(tree):
+    for node in [tree, *python_definitions(tree)]:
+        docstring = node.body[0] if ast.get_docstring(node, clean=False) is not None else None
         if isinstance(node, _FUNCTIONS):
-            docstring = node.body[0] if ast.get_docstring(node, clean=False) is not None else None
             edits.append(_python_body_edit(node, docstring, lines))
+        if summaries and docstring is not None:
+            summary = _summary(docstring.value.value)
+            if summary is not None:
+                edits.append((lines.start(docstring.lineno) + docstring.col_offset,
+                              lines.start(docstring.end_lineno) + docstring.end_col_offset,
+                              summary.encode("utf-8")))
     return _apply(lines.source, edits)
 
 
@@ -373,6 +383,17 @@ def _python_body_edit(
                 break
             last = following
     return start, lines.end(last), replacement
+
+
+def _summary(docstring: str) -> Optional[str]:
+    """The first line of a docstring, as a literal. None if there is no other."""
+    first, _, rest = inspect.cleandoc(docstring).partition("\n")
+    if not rest.strip():
+        return None
+    text = first.rstrip() + " ..."
+    if not text.isprintable():
+        return repr(text)
+    return '"""' + text.replace("\\", "\\\\").replace('"""', '\\"\\"\\"') + '"""'
 
 
 # ----------------------------------------------------------------------

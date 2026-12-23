@@ -101,8 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
     compress_group = parser.add_argument_group(
         "Compression Mode",
         description=(
-            "Reduce source files to their structural skeleton "
-            "(signatures + docstrings). Python is always supported via stdlib ast. "
+            "Reduce source files to what they offer: everything but the bodies "
+            "of the functions. Python is always supported via stdlib ast. "
             "Other languages require: pip install tree-sitter tree-sitter-<lang>. "
             "Works with both direct paths and --config."
         )
@@ -110,14 +110,15 @@ def build_parser() -> argparse.ArgumentParser:
     compress_group.add_argument(
         "--compress", "-z",
         action="store_true",
-        help="Compress files to signatures and docstrings only"
+        help="Leave the bodies of the functions out"
     )
     compress_group.add_argument(
         "--compress-level",
         dest="compress_level",
         default="signatures",
-        choices=["signatures", "docstrings_only"],
-        help="Compression depth (default: signatures)"
+        choices=["signatures", "summaries", "docstrings_only"],  # the last one: see AssemblerConfig
+        metavar="{signatures,summaries}",
+        help="signatures: whole docstrings (default). summaries: their first line only (Python)"
     )
 
     # --- Utility Flags ---
