@@ -25,3 +25,19 @@ Text to be careful with: {{ doubtful_files | length }} file(s)
 - {{ file }}
 {% endfor %}
 {% endif %}
+{% if whole_files %}
+
+Not compressed: {{ whole_files | length }} file(s), whole in this document
+
+{% for file in whole_files %}
+- {{ file }}
+{% endfor %}
+{% endif %}
+{% if partial_files %}
+
+Compressed, but the parser did not understand everything, and some bodies may be left: {{ partial_files | length }} file(s)
+
+{% for file in partial_files %}
+- {{ file }}
+{% endfor %}
+{% endif %}

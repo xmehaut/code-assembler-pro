@@ -4,14 +4,20 @@ exactly (AUD-035). The same checks run on the standard library, and on a sample
 of each other language: see .github/scripts/check_maps.py.
 """
 import ast
+import os
 import sys
+import tempfile
 import unittest
 import warnings
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from code_assembler.compressor import CodeCompressor, Compressed
+from code_assembler.core import assemble_codebase
 
 
 class TestPythonMap(unittest.TestCase):
@@ -99,6 +105,38 @@ class TestPythonMap(unittest.TestCase):
             CodeCompressor([".py"]).map('def f():\n    return "\\d"\n', "a.py")
         self.assertEqual(caught, [])
 
+
+class TestCompressedSnapshot(unittest.TestCase):
+
+    def assemble(self, files, **options):
+        """(the snapshot, stderr)"""
+        with tempfile.TemporaryDirectory() as directory:
+            previous = os.getcwd()
+            os.chdir(directory)
+            try:
+                for name, text in files.items():
+                    Path(name).parent.mkdir(parents=True, exist_ok=True)
+                    Path(name).write_text(text, encoding="utf-8")
+                with redirect_stderr(StringIO()) as errors:
+                    snapshot = assemble_codebase(
+                        ["src"], [".py", ".md"], output="s.md", show_progress=False,
+                        **{"compress": True, **options})
+            finally:
+                os.chdir(previous)
+        return snapshot, errors.getvalue().replace("\\", "/")
+
+    def test_a_file_left_whole_is_named(self):
+        """It passed for a map, and its bodies for what the file offers."""
+        snapshot, errors = self.assemble({
+            "src/ok.py": "def f():\n    return hidden\n", "src/bad.py": "def f(:\n", "src/doc.md": "# Doc\n"})
+        self.assertNotIn("hidden", snapshot)
+        self.assertIn(
+            "Not compressed: 2 file(s), whole in this document\n\n"
+            "- `src/bad.py`: syntax error on line 1\n- `src/doc.md`: no compression for markdown\n", snapshot)
+        self.assertIn("Not compressed, syntax error on line 1: src/bad.py.\n", errors)
+        self.assertIn("Not compressed, no compression for markdown: src/doc.md.\n", errors)
+        self.assertNotIn("ok.py", errors)
+
     def test_a_missing_parser_is_a_reason(self):
         compressor = CodeCompressor([".py"])  # so no other parser is loaded
         for name, reason in {
@@ -109,6 +147,28 @@ class TestPythonMap(unittest.TestCase):
         }.items():
             with self.subTest(file=name):
                 self.assertEqual(compressor.map("f() {}\n", name), Compressed("f() {}\n", reason))
+
+    def test_stderr_stays_short(self):
+        snapshot, errors = self.assemble({f"src/{i:02}.md": "x\n" for i in range(12)})
+        self.assertEqual(errors.count("\n"), 1)
+        self.assertIn("src/09.md and 2 more, named in the snapshot.", errors)
+        self.assertEqual(snapshot.count(": no compression for markdown\n"), 12)
+
+    def test_a_file_that_was_cut_is_named(self):
+        snapshot, _ = self.assemble(
+            {"src/a.py": "def f():\n    return 1\n"}, max_file_size_mb=0.000001, truncate_large_files=True)
+        self.assertIn("- `src/a.py`: too large: cut instead\n", snapshot)
+
+    def test_what_the_parser_did_not_understand_is_said(self):
+        with patch.object(CodeCompressor, "map", return_value=Compressed("x = 1\n", partial=True)):
+            snapshot, errors = self.assemble({"src/a.py": "x = 1\n"})
+        self.assertIn("some bodies may be left: 1 file(s)\n\n- `src/a.py`\n", snapshot)
+        self.assertIn("the parser did not understand everything in: src/a.py.\n", errors)
+
+    def test_nothing_is_said_without_compression(self):
+        snapshot, errors = self.assemble({"src/doc.md": "# Doc\n"}, compress=False)
+        self.assertNotIn("ompressed", snapshot)
+        self.assertEqual(errors, "")
 
 
 if __name__ == "__main__":

@@ -226,6 +226,7 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
 ```
 
 - **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte. In the other languages, a body becomes `{ /* ... */ }`, or `{}` if it is a mere expression (`x => x * 2`). A map is always valid code.
+- **A file that is left whole is named**, with the reason, on stderr and under *Stats*: a missing parser, a language that isn't supported, or a syntax error in Python. For the other languages, a map is made even if the parser doesn't understand everything (a C macro, say), and the file is named too.
 
 **Language support:**
 

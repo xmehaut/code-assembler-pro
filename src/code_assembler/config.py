@@ -171,6 +171,8 @@ class CodebaseStats:
     max_depth: int = 0
     skipped_files: List[str] = field(default_factory=list)
     doubtful_files: List[str] = field(default_factory=list)
+    whole_files: List[str] = field(default_factory=list)  # that --compress left as they are
+    partial_files: List[str] = field(default_factory=list)  # where it may have left bodies
     missing_paths: List[str] = field(default_factory=list)
 
     def update_largest_file(self, path: str, size: int):
