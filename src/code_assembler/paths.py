@@ -117,6 +117,16 @@ def without_common_climb(keys: Iterable[str], added: Iterable[str] = ()) -> Dict
             for key in chain(keys, added)}
 
 
+def _is_git_directory(name: str) -> bool:
+    """
+    What is written there can make Git run a command, and shows neither in `git
+    status` nor in `git diff`. No ordinary snapshot has such a path. Windows and
+    macOS ignore the case, and Windows also ignores the dots and spaces at the end
+    of a name, and gives it a short one.
+    """
+    return name.rstrip(". ").lower() in (".git", "git~1")
+
+
 def reason_to_refuse(path: str) -> Optional[str]:
     """
     Why a path found in a snapshot can't be written under the output
@@ -132,6 +142,8 @@ def reason_to_refuse(path: str) -> Optional[str]:
         return "it is an absolute path"
     if re.match(r"[A-Za-z]:", path):
         return "it starts with a drive letter"
+    if any(_is_git_directory(part) for part in parts):
+        return "it is in the .git directory of a repository"
     if os.name == "nt" and ":" in path:
         # Windows would write it in a hidden stream of another file
         return "Windows doesn't allow a colon in a file name"

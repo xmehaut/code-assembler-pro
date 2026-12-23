@@ -523,8 +523,27 @@ class TestRefusedPaths(unittest.TestCase):
                     self.assertEqual(self.rebuilder.missing, 1)
                     self.assertTrue(any("Security skip" in m and path in m for m in messages), messages)
 
+    def test_nothing_is_written_in_a_git_directory(self):
+        """A `.git/config` can make Git run a command (AUD-023)."""
+        for path in (
+            ".git/config", "sub/.git/hooks/pre-commit", ".GIT/config", ".git./config", ".git /config",
+            ".git. ./config", "git~1/config", "GIT~1/config", "sub\\.git\\config", ".git",
+        ):
+            for formats in (True, False):
+                with self.subTest(path=path, formats=formats):
+                    messages = self.rebuild("ok.py", path, formats=formats)
+                    self.assertEqual([p.name for p in self.output.rglob("*")], ["ok.py"])
+                    self.assertEqual(self.rebuilder.missing, 1)
+                    self.assertTrue(any("Security skip" in m and path in m for m in messages), messages)
+
+    def test_names_that_start_like_a_git_directory_are_accepted(self):
+        paths = [".gitignore", ".github/workflows/ci.yml", ".gitattributes", "a.git/x.py", "git/x.py", "git~10.py"]
+        self.assertEqual(self.rebuild(*paths), [])
+        self.assertEqual({p.relative_to(self.output).as_posix() for p in self.output.rglob("*") if p.is_file()},
+                         set(paths))
+
     def test_what_is_behind_the_common_climb_is_checked_too(self):
-        for path in ("../../C:/evil.py", "../..//evil.py", "../a/../../evil.py"):
+        for path in ("../../C:/evil.py", "../..//evil.py", "../a/../../evil.py", "../.git/evil.py"):
             with self.subTest(path=path):
                 self.assertIn("Security skip", self.rebuild(path)[0])
                 self.assertEqual(self.written(), [])
