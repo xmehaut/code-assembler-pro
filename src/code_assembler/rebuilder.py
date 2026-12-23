@@ -90,9 +90,10 @@ class CodebaseRebuilder:
                 return False
 
         document = self.md_content[:self._metadata_start]
-        quoted = self.metadata.get("quoted")
         reader = SnapshotReader(document, is_original)
-        contents = reader.read(paths, quoted if isinstance(quoted, list) else [])
+        quoted, copies = self.metadata.get("quoted"), self.metadata.get("copies")
+        contents = reader.read(paths, quoted if isinstance(quoted, list) else [],
+                               copies if isinstance(copies, dict) else {})
         return contents, reader.new
 
     def _find_real_file_headers(self) -> List[Tuple[str, int, int]]:

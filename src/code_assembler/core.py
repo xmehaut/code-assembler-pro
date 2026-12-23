@@ -53,7 +53,9 @@ class CodebaseAssembler:
         self.content_buffer: List[str] = []
         self.formatter = MarkdownFormatter()
         self._seen: Set[str] = set()
-        self._contents: Dict[str, int] = {}  # {key: hash of the text in the snapshot}
+        # {key: hash of the text in the snapshot, or None if it isn't all of the
+        # original file, so that `--rebuild` won't recognize it}
+        self._contents: Dict[str, Optional[int]] = {}
         self._walk_from(os.curdir)
         self._not_used: Dict[str, str] = {}  # {path given: why it is not used}
         self._excluded_names: List[str] = []
@@ -231,6 +233,7 @@ class CodebaseAssembler:
         # Compression injection — skipped for truncated files to avoid double-mangling
         if self.compressor is not None and not is_truncated:
             content = self.compressor.compress(content, file_path)
+        is_whole = content == source.text and file_format.get("eol") != "mixed"
 
         line_count = count_lines(content)
         md_block = self.formatter.format_file_block(
@@ -239,7 +242,7 @@ class CodebaseAssembler:
         )
 
         self.content_buffer.append(md_block)
-        self._contents[key] = hash(content)
+        self._contents[key] = hash(content) if is_whole else None
         self.stats.add_file(get_file_extension(file_path), line_count, size_bytes)
         self.stats.update_largest_file(file_path, size_bytes)
         self.toc_entries.append(FileEntry(
@@ -407,7 +410,8 @@ class CodebaseAssembler:
         document = frontmatter + header + "\n\n" + full_content
         reader = SnapshotReader(document, lambda key, text: hash(text) == self._contents[key])
         reader.read(list(self._contents))
-        metadata_block = self.formatter.generate_metadata_block(self.toc_entries, reader.quoted)
+        metadata_block = self.formatter.generate_metadata_block(
+            self.toc_entries, reader.quoted, reader.copies)
 
         if self.config.show_progress:
             self._print_summary()

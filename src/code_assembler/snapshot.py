@@ -20,7 +20,7 @@ from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
 from itertools import accumulate, chain, islice
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Container, Dict, Iterable, List, Optional, Set, Tuple
 
 _METADATA_MARKER = "<!-- CODE_ASSEMBLER_METADATA"
 _SPACE_RE = re.compile(r"\s*")
@@ -136,66 +136,83 @@ class SnapshotReader:
         ]
         self._readmes = [m.start() for m in _README_CONTEXT_RE.finditer(document)]
         self._headings = sorted([h.start for h in self._headers] + self._readmes)
-        # Headers of the document, and those inside a block: {header: its block}
-        self._blocks: List[_Header] = []
-        self._inside: Dict[_Header, _Header] = {}
-        self._read_in_order()
-        self._block_set = set(self._blocks)
+        self._originals: Dict[Tuple[str, _Header], Optional[str]] = {}
+        self._copies: Dict[str, int] = {}
         self._intact = _Spans()
+        self._read_in_order({})
         self._not_intact: List[_Header] = []  # headers of modified and new files
         self.quoted: List[str] = []
+        self.copies: Dict[str, int] = {}
         self.new: Dict[str, FoundContent] = {}
 
-    def _read_in_order(self) -> None:
+    def _read_in_order(self, intact: Dict[_Header, str], files: Container[str] = ()) -> None:
         """
         Tell the headers of the document from those in its content.
 
         A README shown for context is not fenced: it goes from its heading to
-        a "---" line. A header found before that line is part of it.
+        a "---" line. A header found before that line is part of it. It may
+        also leave a fence open, and hide the files after it. So this is done
+        again with those that were found: {header: content}. But in the longer
+        fence of another of the `files`, a header is an example.
         """
-        position = 0
+        # Headers of the document, and those inside a block: {header: its block}
+        self._blocks: Dict[_Header, None] = {}
+        self._inside: Dict[_Header, _Header] = {}
+        readmes = [start for start in self._readmes if not self._intact.contain(start)]
+        position, last = 0, None
         for header in self._headers:
-            if self._blocks and header.start < position:
-                self._inside[header] = self._blocks[-1]
+            inside = header.start < position
+            if inside and (header not in intact or last in intact
+                           or last.path in files and last.fence > header.fence):
+                self._inside[header] = last
                 continue
-            i = bisect_left(self._readmes, header.start) - 1
-            if (i >= 0 and self._readmes[i] >= position
-                    and not _RULE_RE.search(self._text, self._readmes[i], header.start)):
-                continue
-            self._blocks.append(header)
-            closing = self._first_closing(header)
-            position = closing.end() if closing else header.content_start
+            i = bisect_left(readmes, header.start) - 1
+            in_readme = (not inside and i >= 0 and readmes[i] >= position
+                         and not _RULE_RE.search(self._text, readmes[i], header.start))
+            if header in intact:
+                position, last = header.content_start + len(intact[header]) + 1, header
+            elif not in_readme:
+                closing = self._first_closing(header)
+                position, last = closing.end() if closing else header.content_start, header
+            if not in_readme:
+                self._blocks[header] = None
 
-    def read(self, paths: List[str], quoted: Optional[List[str]] = None) -> Dict[str, FoundContent]:
+    def read(
+            self, paths: List[str], quoted: Optional[List[str]] = None,
+            copies: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, FoundContent]:
         """
         Content of each file. Those that were not modified are looked for
         first: what is inside them is then known to be content.
 
-        Also fills `new`, the files added since, and `quoted`, the paths of the
-        headers that are in no file and are not the one of a file. The latter is
-        for the assembly, which records it. It is given back here to rebuild.
+        The assembly reads its own document, as it will be read later, and
+        records what can't be told then, to be given back here:
+        - `quoted`, the paths of the headers that are in no file and are not the
+          one of a file. The others are those of files added since (`new`);
+        - `copies`, the number of blocks that hold the original content of a
+          file, when it is not one: a README may show it word for word.
         """
-        by_path: Dict[str, List[_Header]] = {}
-        # Any header may be the right one if the hash says so, even in a README
-        for header in [*self._blocks, *(h for h in self._headers if h not in self._block_set)]:
-            by_path.setdefault(header.path, []).append(header)
+        originals = self._find_originals(paths)
+        if quoted is None:
+            self.copies = {path: n for path, n in self._copies.items() if n != 1}
+        else:
+            # An example may show the original content of a file that was modified
+            # since: an empty `__init__.py`, say. One block is then missing, and
+            # another one has its path.
+            for path in list(originals):
+                if self._copies[path] < (copies or {}).get(path, 1) and (
+                        not self._copies[path]
+                        or any(h.path == _normalize(path) and self._original_content(path, h) is None
+                               for h in self._blocks)):
+                    del originals[path]
+            self._read_again(originals, paths)
+        found = {path: FoundContent(content, intact=True)
+                 for path, (_, content) in originals.items()}
+        own = {header for header, _ in originals.values()}
+        before = Counter(quoted or [])
 
-        found: Dict[str, FoundContent] = {}
-        own = set()
-        spans = []
-        for path in paths:
-            for header in by_path.get(_normalize(path), []):
-                content = self._original_content(path, header)
-                if content is not None:
-                    spans.append((header.start, header.content_start + len(content)))
-                    found[path] = FoundContent(content, intact=True)
-                    own.add(header)
-                    break
-
-        self._intact = _Spans(spans)
         candidates = Counter(
             h.path for h in self._headers if h not in own and not self._intact.contain(h.start))
-        before = Counter(quoted or [])
         # If there are no more headers than examples of it, the file is gone
         modified = {path for path in map(_normalize, (p for p in paths if p not in found))
                     if candidates[path] > before[path]}
@@ -207,17 +224,55 @@ class SnapshotReader:
         if quoted is not None:
             added = self._added([h for h in outside if h.path not in known], quoted)
 
+        by_path: Dict[str, List[_Header]] = {}
+        for header in self._not_intact:
+            by_path.setdefault(header.path, []).append(header)
         blocks = []
         for path in paths:
             if path not in found:
-                headers = by_path.get(_normalize(path), []) if _normalize(path) in modified else []
+                headers = [header for header in by_path.get(_normalize(path), [])
+                           if self._original_content(path, header) is None]
                 found[path], block = self._modified_content(headers, added)
                 blocks += block
         self._read_new(added, blocks)
         return found
 
+    def _find_originals(self, paths: List[str]) -> Dict[str, Tuple[_Header, str]]:
+        """
+        {path: (header, content)} of the files whose original content is in the
+        document. Also counts the blocks that hold it (`_copies`).
+
+        A block of the document comes first, then any header: a fence that a
+        README leaves open may hide a file. Each file found is content for the
+        others, so the document is then read again.
+        """
+        by_path: Dict[str, List[_Header]] = {}
+        for header in self._headers:
+            by_path.setdefault(header.path, []).append(header)
+        found: Dict[str, Tuple[_Header, str]] = {}
+        for _ in range(10):  # two are enough for most documents
+            before = found
+            found = {}
+            self._copies = {}
+            for path in paths:
+                originals = [(h, content) for h in by_path.get(_normalize(path), [])
+                             if (content := self._original_content(path, h)) is not None]
+                blocks = [original for original in originals if original[0] in self._blocks]
+                self._copies[path] = len(blocks)
+                if originals:
+                    found[path] = (blocks or originals)[0]
+            if found == before:
+                break
+            self._read_again(found, paths)
+        return found
+
+    def _read_again(self, found: Dict[str, Tuple[_Header, str]], paths: List[str]) -> None:
+        own = dict(found.values())
+        self._intact = _Spans((h.start, h.content_start + len(own[h])) for h in own)
+        self._read_in_order(own, {_normalize(path) for path in paths})
+
     def _headers_in_no_file(
-            self, own: Set[_Header], modified: Set[str], quoted: Optional[List[str]],
+            self, own: Iterable[_Header], modified: Set[str], quoted: Optional[List[str]],
     ) -> List[_Header]:
         """Headers of the document that are not the one of a file, nor in one."""
         outside: Dict[_Header, None] = {}
@@ -274,6 +329,11 @@ class SnapshotReader:
         return list(_closing_re(header.fence).finditer(self._text, header.content_start, end))
 
     def _original_content(self, path: str, header: _Header) -> Optional[str]:
+        if (path, header) not in self._originals:
+            self._originals[path, header] = self._read_original(path, header)
+        return self._originals[path, header]
+
+    def _read_original(self, path: str, header: _Header) -> Optional[str]:
         """The content after `header`, if it is the original one. Usually up to
         the first closing fence; up to the last one if fences were shortened."""
         first = self._first_closing(header)
@@ -302,7 +362,7 @@ class SnapshotReader:
             enclosing = self._inside.get(header)
             if self._intact.contain(header.start):
                 continue  # quoted by a file that was not modified
-            if enclosing is None and header not in self._block_set:
+            if enclosing is None and header not in self._blocks:
                 continue  # quoted by a README
             if enclosing is not None and enclosing.fence > header.fence:
                 continue  # within a longer fence, it can only be content

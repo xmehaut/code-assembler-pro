@@ -204,6 +204,41 @@ class TestEditedSnapshots(SnapshotTestCase):
                 self.assertEqual(rebuilt["src/app.py"], APP.replace("'the real one'", "'edited'"))
                 self.assertEqual((messages, differing), ([], ["p/src/app.py"]))
 
+    def test_an_edit_is_not_lost_when_the_original_content_is_quoted_elsewhere(self):
+        """
+        An LLM fills an empty `__init__.py`, and a guide shows an empty one.
+        The hash of the original was found in the guide, so the original was
+        written instead of the edit, without a word. 4.7.1 kept the edit.
+        """
+        quote = "### `p/src/__init__.py`\n\n```python\n```\n\nEnd.\n"
+        for quoting, title, extensions in (
+            ("zguide.md", "# Doc\n\n", [".py", ".md"]),
+            ("guide.md", "# Doc\n\n", [".py", ".md"]),
+            ("README.md", "# Doc\n\n", [".py"]),
+            ("README.md", "# Doc\n\n", [".py", ".md"]),
+            ("README.md", "# Doc\n\n---\n\n", [".py"]),  # out of the README, it seems
+        ):
+            with self.subTest(quoting=quoting, title=title, extensions=extensions):
+                files = {quoting: title + quote, "src/__init__.py": "", "src/app.py": APP}
+                snapshot = self._assemble(files, extensions=extensions)
+                self.assertEqual(self._rebuild(snapshot)[1:], ([], []))
+
+                start = snapshot.rindex("#### `p/src/__init__.py`\n\n```python\n")
+                start = snapshot.index("```python\n", start) + len("```python\n")
+                rebuilt, messages, differing = self._rebuild(
+                    snapshot[:start] + "from .app import main\n" + snapshot[start:])
+                self.assertEqual(rebuilt["src/__init__.py"], "from .app import main\n")
+                self.assertEqual((messages, differing), ([], ["p/src/__init__.py"]))
+
+    def test_a_file_quoted_word_for_word_survives_an_edit_of_the_readme(self):
+        readme = f"# App\n\n---\n\n### `p/src/app.py`\n\n```python\n{APP}\n```\n\nEnd.\n"
+        files = {"README.md": readme, "src/app.py": APP}
+        snapshot = self._assemble(files, extensions=[".py"])
+        for edited in (snapshot, snapshot.replace(readme, "# App\n", 1),
+                       snapshot.replace("End.", "The end.", 1)):
+            rebuilt, messages, differing = self._rebuild(edited)
+            self.assertEqual((rebuilt, messages, differing), ({"src/app.py": APP}, [], []))
+
     def test_a_file_left_out_by_the_llm_is_not_replaced_by_an_example(self):
         """The guide is edited too, so its hash no longer says that what it
         quotes is its content. src/app.py is missing, and reported."""
