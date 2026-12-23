@@ -15,7 +15,17 @@ from jinja2 import Environment, FileSystemLoader
 
 from .config import FileEntry, CodebaseStats, AssemblerConfig
 from .constants import LANGUAGE_MAP, EMOJI, __version__, REPO_URL
+from .paths import file_key
+from .snapshot import fence_for
 from .utils import slugify_path, format_file_size, format_number, file_sha256
+
+
+def _modification_date(path: str) -> str:
+    """Date of a file to the minute; empty if it is gone since it was read."""
+    try:
+        return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M")
+    except OSError:
+        return ""
 
 
 class MarkdownFormatter:
@@ -97,6 +107,7 @@ class MarkdownFormatter:
             "size": format_file_size(size_bytes),
             "lines": format_number(line_count),
             "lang": lang,
+            "fence": fence_for(content),
             "content": content
         }
         return self.render("components/file_block.md.j2", data)
@@ -104,7 +115,7 @@ class MarkdownFormatter:
     def format_directory_header(self, dir_path: str, depth: int = 0) -> str:
         """Format a directory header."""
         header_level = "#" * (1 + depth)
-        dirname = Path(dir_path).name
+        dirname = Path(dir_path).name or "."
         return f'{header_level} `{dirname}/`\n\n'
 
     def format_readme_context(self, readme_content: str, depth: int = 0) -> str:
@@ -119,15 +130,6 @@ class MarkdownFormatter:
         """Generate table of contents using the toc template."""
         toc_data = []
         for e in entries:
-            mtime = ""
-            if e.is_file:
-                try:
-                    mtime = datetime.fromtimestamp(
-                        os.path.getmtime(e.path)
-                    ).strftime("%Y-%m-%d %H:%M")
-                except OSError:
-                    mtime = ""
-
             toc_data.append({
                 "depth": e.depth,
                 "is_directory": e.is_directory,
@@ -136,7 +138,7 @@ class MarkdownFormatter:
                 "anchor": slugify_path(e.path),
                 "size": format_file_size(e.size_bytes) if e.is_file else "",
                 "lines": format_number(e.line_count) if e.is_file else "",
-                "mtime": mtime,
+                "mtime": _modification_date(e.path) if e.is_file else "",
             })
 
         return self.render("components/toc.md.j2", {"entries": toc_data})
@@ -165,7 +167,9 @@ class MarkdownFormatter:
             "max_depth": stats.max_depth,
             "paths": config.paths,
             "exclude_patterns": config.exclude_patterns[:10],
-            "skipped_count": len(stats.skipped_files)
+            "missing_paths": stats.missing_paths,
+            "skipped_files": stats.skipped_files,
+            "doubtful_files": stats.doubtful_files,
         }
         return self.render("components/stats_table.md.j2", data)
 
@@ -262,47 +266,41 @@ class MarkdownFormatter:
         """
         Generate a hidden JSON metadata block at the end of the Markdown file.
 
-        This block stores exact relative paths (relative to the current working directory)
-        and modification times. Using the CWD ensures path consistency across
-        full and partial (delta) assembly runs.
+        `files` maps the key of every file of the document (see paths.py) to
+        its modification time. None may be missing: `--rebuild` and `--since`
+        only know the files listed here.
 
-        `hashes` maps the same paths to "sha256:<hex>" of each source
+        `hashes` maps the same keys to "sha256:<hex>" of each source
         file's bytes. It is what `--since` compares: dates recorded to the
         minute missed an edit saved within the same minute, and flagged a
         `touch` as a change. `files` keeps the dates alongside, for
         readers of 4.7 snapshots and until the roadmap removes them.
+
+        `formats` maps a key to what its text here doesn't say: line
+        endings, encoding (see file_io.SourceText). Only for files that are
+        not UTF-8 with LF endings, but the key itself is always written:
+        without it, `--rebuild` takes the snapshot for one made by 4.7,
+        which didn't record formats.
         """
         meta_files = {}
         meta_hashes = {}
-
-        # Use Current Working Directory as the stable root for all relative paths
-        common_root = os.getcwd()
+        meta_formats = {}
 
         for e in entries:
             if e.is_file:
-                try:
-                    # Calculate path relative to the execution root
-                    # We normalize to forward slashes for cross-platform compatibility
-                    rel_path = os.path.relpath(e.path, common_root).replace('\\', '/')
-
-                    # Get modification time formatted to the minute (matching TOC display)
-                    mtime = datetime.fromtimestamp(
-                        os.path.getmtime(e.path)
-                    ).strftime("%Y-%m-%d %H:%M")
-                    # Normally taken by process_file() before it read the file
-                    digest = e.sha256 or file_sha256(e.path)
-
-                    meta_files[rel_path] = mtime
-                    meta_hashes[rel_path] = digest
-                except (OSError, ValueError):
-                    # Skip files that cannot be accessed or are on different drives (Windows)
-                    continue
+                key = e.key or file_key(e.path)
+                meta_files[key] = _modification_date(e.path)
+                # Normally taken by process_file() before it read the file
+                meta_hashes[key] = e.sha256 or file_sha256(e.path)
+                if e.format:
+                    meta_formats[key] = e.format
 
         metadata = {
             "version": __version__,
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "files": meta_files,
             "hashes": meta_hashes,
+            "formats": meta_formats,
         }
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers

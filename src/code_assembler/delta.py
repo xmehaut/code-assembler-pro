@@ -7,18 +7,16 @@ updates by identifying which files have been modified, added, or deleted
 since the last assembly.
 """
 
-import json
 import os
-import re
-import sys
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
-from typing import Dict, Optional, Set, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-from .utils import file_sha256
-
-_METADATA_RE = re.compile(r'<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->', re.DOTALL)
+from .paths import path_on_drive, plain_path, without_common_climb
+from .snapshot import find_metadata, has_metadata_marker
+from .utils import file_sha256, warn
 
 
 @dataclass
@@ -46,12 +44,15 @@ def read_manifest(md_file: str) -> Optional[SnapshotManifest]:
         with open(md_file, 'r', encoding='utf-8') as f:
             content = f.read()
 
-        match = _METADATA_RE.search(content)
-        if not match:
-            # Old snapshot without metadata — caller treats all files as new
+        found = find_metadata(content)
+        if found is None:
+            # No marker at all is an old snapshot without metadata — either
+            # way, the caller treats all files as new
+            if has_metadata_marker(content):
+                warn(f"Snapshot metadata is corrupted (invalid JSON): {md_file}")
             return None
 
-        data = json.loads(match.group(1))
+        _, data = found
         manifest = SnapshotManifest()
 
         for path, date_str in data.get('files', {}).items():
@@ -78,11 +79,9 @@ def read_manifest(md_file: str) -> Optional[SnapshotManifest]:
         pass  # Safe: caller checks existence before calling in most paths
     except PermissionError as exc:
         # FIX: was bare `except Exception: pass` — real errors now surface
-        print(f"  [!] Cannot read snapshot (permission denied): {exc}")
-    except json.JSONDecodeError as exc:
-        print(f"  [!] Snapshot metadata is corrupted (invalid JSON): {exc}")
+        warn(f"Cannot read snapshot (permission denied): {exc}")
     except Exception as exc:
-        print(f"  [!] Unexpected error reading snapshot metadata: {exc}")
+        warn(f"Unexpected error reading snapshot metadata: {exc}")
 
     return None
 
@@ -97,14 +96,29 @@ def extract_metadata(md_file: str) -> Dict[str, datetime]:
     return dict(manifest.files) if manifest else {}
 
 
-def _warn(message: str) -> None:
-    print(f"  [!] {message}", file=sys.stderr)
+@dataclass
+class Delta:
+    """
+    `modified` and `added` are paths of current files, `deleted` keys of
+    the snapshot. `note` is a line for the delta's summary, when a reader
+    must not take these lists at face value; it never holds an absolute
+    path, since the document is shared.
+    """
+    modified: Set[str]
+    added: Set[str]
+    deleted: Set[str]
+    note: Optional[str] = None
 
 
 def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str], Set[str]]:
+    """(modified, added, deleted) of `compute_delta`."""
+    delta = compute_delta(md_file, current_files)
+    return delta.modified, delta.added, delta.deleted
+
+
+def compute_delta(md_file: str, current_files: Set[str]) -> Delta:
     """
-    Compare `current_files` with the snapshot `md_file`; returns
-    (modified, added, deleted).
+    Compare `current_files` with the snapshot `md_file`.
 
     A file present in the snapshot is modified:
     - if the snapshot has `hashes`: when its SHA-256 differs. No date is
@@ -120,24 +134,27 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
       an older one (restored backup, `cp -p`, extracted archive). Without
       a readable `generated_at`, every file is modified. Either way a
       warning goes to stderr.
-    A file absent from the snapshot is added.
+    A file absent from the snapshot is added. A file of the snapshot is
+    deleted if it is gone from the disk, not merely out of `current_files`.
+
+    See `_locate_snapshot` for how the snapshot's paths are read.
     """
     manifest = read_manifest(md_file)
 
     # No metadata → treat everything as new (backwards compat with old snapshots)
     if manifest is None or not manifest.paths:
-        return set(current_files), set(current_files), set()
+        return Delta(set(), set(current_files), set())
 
     if manifest.hashes is None:
         if manifest.generated_at is None:
-            _warn(
+            warn(
                 f"--since: {md_file} has no content hashes (written by 4.7 or "
                 "earlier) and no readable generated_at: every file it lists "
                 "is treated as modified. Regenerate the snapshot to compare "
                 "file contents."
             )
         else:
-            _warn(
+            warn(
                 f"--since: {md_file} has no content hashes (written by 4.7 or "
                 "earlier). Changes were detected from modification dates: a "
                 "file counts as modified if it was saved at or after the "
@@ -145,81 +162,193 @@ def get_delta(md_file: str, current_files: Set[str]) -> Tuple[Set[str], Set[str]
                 "date is not the one recorded in the snapshot. Regenerate the "
                 "snapshot to compare file contents."
             )
-    matches = _match_files(current_files, manifest.paths)
-    modified = {path for path, key in matches.items()
-                if _has_changed(path, key, manifest)}
-    added = set(current_files) - set(matches)
-    deleted = manifest.paths - set(matches.values())
-    return modified, added, deleted
+    located = _locate_snapshot(md_file, manifest.paths, current_files)
+    pairs = _pair_files(current_files, located)
+    return Delta(
+        modified={path for path, key in pairs.items() if _has_changed(path, key, manifest)},
+        added=set(current_files) - set(pairs),
+        deleted={key for path, key in located.files.items() if not os.path.isfile(path)},
+        note=located.note,
+    )
 
 
-def _match_files(current_files: Set[str], snapshot: Set[str]) -> Dict[str, str]:
+@dataclass
+class _LocatedSnapshot:
+    """
+    Where a snapshot's files are: `files` maps the absolute path each one
+    has under `root` to its key. Empty if no directory was retained.
+    """
+    root: str = ""
+    files: Dict[str, str] = field(default_factory=dict)
+    note: Optional[str] = None
+
+
+def _locate_snapshot(
+        md_file: str, snapshot: Set[str], current_files: Set[str]) -> _LocatedSnapshot:
+    """
+    Find the directory the snapshot's keys are relative to.
+
+    All the keys are relative to one directory, the working directory of
+    the run that wrote them (`paths.file_key`), but the snapshot doesn't
+    record which one. Except for the files on another drive (Windows): their
+    key says where they are, so they tell nothing about that directory, and
+    are left out of the search.
+
+    - The current directory is retained as soon as one of the snapshot's
+      files exists there. It is where `--since` is meant to be run from,
+      and counting files would favour a copy of the project: one placed
+      inside it, or the repository around a nested worktree.
+    - Otherwise, the one with the most files is, among the common root of
+      the current files and its parents. A tie is not decided.
+
+    This is a guess, so it warns on stderr whenever it may be wrong: the
+    directory is not the current one, another one holds more files, or
+    none was retained. In the last two cases the lists may be wrong, and
+    the delta says so itself (`note`), since an LLM reading it doesn't see
+    stderr.
+    """
+    def locate(root: str, paths: Dict[str, str]) -> Tuple[Dict[str, str], int]:
+        files = {_absolute(os.path.join(root, path)): key for key, path in paths.items()}
+        return files, sum(map(os.path.isfile, files))
+
+    on_drives = {_absolute(path): key for key in snapshot if (path := path_on_drive(key))}
+    snapshot = snapshot - set(on_drives.values())
+    total = len(snapshot)
+    cwd = os.getcwd()
+    cwd_files, cwd_count = locate(cwd, {key: key for key in snapshot})
+    if cwd_count == total:
+        return _LocatedSnapshot(cwd, cwd_files | on_drives)
+
+    best_root, best_files, best_count, tied = "", {}, 0, False
+    paths = without_common_climb(snapshot)
+    for root in _roots_above({f for f in current_files if _absolute(f) not in on_drives}):
+        files, count = locate(root, paths)
+        if count > best_count:
+            best_root, best_files, best_count, tied = root, files, count, False
+        elif count == best_count:
+            tied = True
+
+    exist = "exists" if cwd_count == 1 else "exist"
+    if cwd_count and best_count > cwd_count:
+        warn(
+            f"--since: the paths in {md_file} were read from the current "
+            f"directory ({cwd}), where {cwd_count} of its {total} files {exist}, "
+            f"but {best_root} holds {best_count}. If the snapshot was made there, "
+            "the delta may be wrong, and a changed file may be missing: run "
+            "--since from there."
+        )
+        return _LocatedSnapshot(cwd, cwd_files | on_drives, note=(
+            f"Only {cwd_count} of the {total} files listed in the snapshot {exist} "
+            f"where this delta was made from; another directory holds {best_count}. "
+            "If the snapshot was made there, the lists below may be wrong, and "
+            "a changed file may be missing."
+        ))
+    if cwd_count:
+        return _LocatedSnapshot(cwd, cwd_files | on_drives)
+
+    if best_count and not tied:
+        warn(
+            f"--since: none of the files listed in {md_file} exists from the "
+            f"current directory ({cwd}); {best_count} of {total} were found from "
+            f"{best_root}, which was used instead. If the snapshot was not made "
+            "there, moved or copied files may be missing from the delta."
+        )
+        return _LocatedSnapshot(best_root, best_files | on_drives)
+
+    warn(
+        f"--since: can't tell which directory the paths in {md_file} are "
+        "relative to, so every file is treated as new. Run --since from the "
+        "directory the snapshot was made from."
+    )
+    return _LocatedSnapshot(note=(
+        "The files listed in the snapshot could not be located: every file "
+        "counts as added, changed or not, and deleted files are not listed."
+    ))
+
+
+def _roots_above(files: Set[str]) -> Iterator[str]:
+    """The common root of the files and its parents, as given and with
+    links resolved, each directory once. On Windows, for each drive."""
+    drives: Dict[str, List[str]] = {}
+    for path in files:
+        drives.setdefault(Path(path).drive.lower(), []).append(path)
+    seen = set()
+    for paths in drives.values():
+        common_root = os.path.commonpath(paths)
+        if not os.path.isdir(common_root):  # a single file
+            common_root = os.path.dirname(common_root)
+        for start in (common_root, os.path.realpath(common_root)):
+            for root in (start, *map(str, Path(start).parents)):
+                real = _absolute(os.path.realpath(root))
+                if real not in seen:
+                    seen.add(real)
+                    yield root
+
+
+def _pair_files(current_files: Set[str], located: _LocatedSnapshot) -> Dict[str, str]:
     """
     Pair each current file with its key in the snapshot: {path: key}.
     An unpaired file is new.
 
-    All the keys of a snapshot are relative to one directory, the working
-    directory of the run that wrote it (`generate_metadata_block`). It is
-    not recorded, so it is searched for: the current directory, the common
-    root of the files, and that root's parents are tried, and the one under
-    which the most keys exist on disk is kept. The current directory wins a
-    tie. Any other tie is left undecided, and no file is paired: a file
-    reported as new for no reason is better than a new one left out.
-
-    From there, only exact paths count. Never compare path endings: a new
+    Only exact paths count. Never compare path endings: a new
     `staging/settings.py` would be paired with a known `settings.py`, and
     left out of the delta if it is a copy of it.
+
+    Links are resolved on the way into the snapshot's tree only, e.g.
+    through a symlink to the project (`_path_in_snapshot`).
     """
-    if not current_files:
+    if not located.files:
         return {}
-
-    def locate(root: str, keys: Dict[str, str]) -> Tuple[int, Dict[str, str]]:
-        """Where the files would be under `root`, and how many are there."""
-        located = {_absolute(os.path.join(root, path)): key for path, key in keys.items()}
-        return sum(map(os.path.isfile, located)), located
-
-    best_count, from_cwd = locate(os.getcwd(), {key: key for key in snapshot})
-    best, tied = from_cwd, False
-    try:
-        common_root = os.path.commonpath(list(current_files))
-    except ValueError:  # files on several drives (Windows)
-        common_root = None
-    if common_root is not None:
-        if not os.path.isdir(common_root):  # a single file
-            common_root = os.path.dirname(common_root)
-        keys = _without_common_climb(snapshot)
-        for root in (common_root, *map(str, Path(common_root).parents)):
-            count, located = locate(root, keys)
-            if count > best_count:
-                best_count, best, tied = count, located, False
-            elif count == best_count and best is not from_cwd:
-                tied = True
-
-    if tied or not best_count:
-        return {}
-    return {path: best[_absolute(path)]
-            for path in current_files if _absolute(path) in best}
+    in_snapshot = _path_in_snapshot(located)
+    pairs = {}
+    for path in current_files:
+        key = located.files.get(_absolute(path)) or located.files.get(in_snapshot(path))
+        if key is not None:
+            pairs[path] = key
+    return pairs
 
 
-def _without_common_climb(snapshot: Set[str]) -> Dict[str, str]:
+def _path_in_snapshot(located: _LocatedSnapshot) -> Callable[[str], str]:
     """
-    {path: key}, where path is the key without its leading `../`s if every
-    key has the same number of them, and the key itself otherwise.
+    Return a function giving the path a file has in the snapshot's tree,
+    when it may have been reached through a link leading there.
 
-    A snapshot made from a directory that doesn't hold the files (absolute
-    paths in a config, for instance) only has keys like `../../proj/a.py`.
-    That directory is not above the files, so it can't be found; but the
-    one the keys climb to is, and `proj/a.py` is relative to it.
+    It takes the topmost parent directory whose real path is in the tree,
+    and appends the rest as it is. Links in that rest are not resolved:
+    within the tree, a link is a path of its own. Resolving it would pair
+    a new link with the known file it leads to, and leave it out of the
+    delta.
+
+    The tree is the snapshot's directory, plus the one holding the files
+    outside of it (keys in `../`), if any, and one per other drive.
     """
-    climbs = {key.split('/').count('..') for key in snapshot}  # always leading
-    climb = climbs.pop() if len(climbs) == 1 else 0
-    return {'/'.join(key.split('/')[climb:]): key for key in snapshot}
+    root = Path(_absolute(located.root))
+    beyond: Dict[str, List[str]] = {}
+    for path in located.files:
+        if not Path(path).is_relative_to(root):
+            beyond.setdefault(Path(path).drive, []).append(os.path.dirname(path))
+    trees = [root, *(Path(os.path.commonpath(paths)) for paths in beyond.values())]
+
+    @lru_cache(maxsize=None)
+    def real(directory: Path) -> Path:
+        return Path(_absolute(os.path.realpath(directory)))
+
+    def in_snapshot(path: str) -> str:
+        absolute = Path(_absolute(path))
+        for parent in reversed(absolute.parents):
+            for tree in trees:
+                if real(parent).is_relative_to(real(tree)):
+                    inside = real(parent).relative_to(real(tree))
+                    return str(tree / inside / absolute.relative_to(parent))
+        return str(absolute)
+
+    return in_snapshot
 
 
 def _absolute(path: str) -> str:
     """Absolute path in a form that can be compared: on Windows, the same
-    file may come with another case or other separators."""
-    return os.path.normcase(os.path.abspath(path))
+    file may come with another case, other separators or a long path."""
+    return os.path.normcase(plain_path(os.path.abspath(path)))
 
 
 def _has_changed(abs_path: str, snapshot_key: str, manifest: SnapshotManifest) -> bool:
@@ -247,7 +376,9 @@ def filter_changed_files(md_file: str, all_files: Set[str]) -> Tuple[Set[str], S
     return modified | added, deleted
 
 
-def format_delta_summary(modified: Set[str], added: Set[str], deleted: Set[str]) -> str:
+def format_delta_summary(
+        modified: Set[str], added: Set[str], deleted: Set[str],
+        note: Optional[str] = None) -> str:
     lines = []
 
     def _fmt(files: Set[str], label: str, icon: str) -> None:
@@ -262,6 +393,9 @@ def format_delta_summary(modified: Set[str], added: Set[str], deleted: Set[str])
     _fmt(added, "Added", "➕")
     _fmt(deleted, "Deleted", "❌")
 
-    if not lines:
+    if note:
+        # Never next to "No changes": the note says the lists are uncertain
+        lines = [f"> ⚠️ {note}", *([">", *lines] if lines else [])]
+    elif not lines:
         lines.append("> ✅ No changes detected since last snapshot")
     return '\n'.join(lines)

@@ -19,6 +19,7 @@ Bugs covered:
     [12] constants   — __version__ fallback out of date with pyproject.toml
     [13] docs        — ROADMAP.md's Shipped table and footer out of date
     [14] docs        — references to a Markdown file missing from the repository
+    [15] delta       — --since reading a snapshot from the wrong directory (in [11])
 """
 
 import argparse
@@ -154,15 +155,18 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
 
         mock_rebuilder = MagicMock()
         mock_rebuilder.rebuild.return_value = (1, ["Content not found for: src/lost.py"])
+        mock_rebuilder.missing = 1
 
         with patch("code_assembler.cli.parse_args", return_value=args):
             # FIX: CodebaseRebuilder is imported lazily inside main() so patch
             # the class in its source module, not in cli's namespace
             with patch("code_assembler.rebuilder.CodebaseRebuilder", return_value=mock_rebuilder):
                 with patch("sys.stdout", new=StringIO()) as fake_out:
-                    main()
+                    with self.assertRaises(SystemExit) as stop:
+                        main()
                     output = fake_out.getvalue()
 
+        self.assertEqual(stop.exception.code, 1)
         self.assertIn("lost.py", output, "Rebuild error was not printed to stdout")
 
     def test_rebuild_success_count_is_printed(self):
@@ -182,6 +186,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
 
         mock_rebuilder = MagicMock()
         mock_rebuilder.rebuild.return_value = (5, [])
+        mock_rebuilder.missing = 0
 
         with patch("code_assembler.cli.parse_args", return_value=args):
             with patch("code_assembler.rebuilder.CodebaseRebuilder", return_value=mock_rebuilder):
@@ -190,6 +195,34 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
                     output = fake_out.getvalue()
 
         self.assertIn("5", output)
+
+
+class TestSinceMissingSnapshot(unittest.TestCase):
+    def test_since_with_a_missing_snapshot_is_an_error(self):
+        """
+        With a mistake in the name of the snapshot, `--since` was ignored: the
+        whole project was assembled, without a message, and could be taken for
+        a delta. Same thing with an empty name (`--since "$LAST"`).
+        """
+        import json
+        from code_assembler.cli import main
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "a.py").write_text("x = 1\n", encoding="utf-8")
+            output = Path(tmp) / "delta.md"
+            config = Path(tmp) / "config.json"
+            config.write_text(json.dumps(
+                {"paths": [tmp], "extensions": [".py"], "output": str(output)}), encoding="utf-8")
+            for since in (str(Path(tmp) / "lost.md"), tmp, ""):
+                for source in ([tmp, "--ext", "py", "--output", str(output)], ["--config", str(config)]):
+                    with self.subTest(since=since, source=source):
+                        with patch("sys.argv", ["code-assembler", *source, "--since", since]), \
+                                patch("sys.stdout", new=StringIO()) as out, \
+                                self.assertRaises(SystemExit) as stop:
+                            main()
+                        self.assertEqual(stop.exception.code, 1)
+                        self.assertIn(f"snapshot not found: {since}", out.getvalue())
+                        self.assertFalse(output.exists())
 
 
 # ---------------------------------------------------------------------------
@@ -865,6 +898,257 @@ class TestSinceSameMinute(unittest.TestCase):
                            for paths in found[:2])
         return modified, added, found[2]
 
+    def _delta_document(self, snapshot, *scope):
+        """(summary, stderr) of a real --since run on `scope`. Checks that
+        no absolute path gets into the summary: the document is shared,
+        and must not depend on the machine it was made on."""
+        from contextlib import redirect_stderr
+        from code_assembler.core import assemble_codebase
+        out, err = self.tmp / "delta.md", StringIO()
+        with redirect_stderr(err):
+            assemble_codebase(
+                paths=[str(p) for p in scope], extensions=[".py"], output=str(out),
+                since=str(snapshot), show_progress=False)
+        text = out.read_text(encoding="utf-8")
+        summary = "\n".join(line for line in text.splitlines()
+                            if line.startswith("> ") and "Snapshot:" not in line)
+        self.assertNotIn(str(self.tmp), summary)
+        self.assertNotIn(self.tmp.as_posix(), summary)
+        return summary, err.getvalue()
+
+    @staticmethod
+    def _link_directory(link: Path, target: Path):
+        """A symlink; on Windows a junction, which needs no privilege."""
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+
+    def test_since_reports_a_copy_of_the_project_inside_itself(self):
+        """
+        Same directory all along: the whole project is copied to staging/,
+        then a file is deleted at the root, and `--since` runs on staging/
+        alone. staging/ now had more of the snapshot's files than the
+        directory the snapshot was made from, was taken for it, and the
+        delta said "No changes detected": every file of staging/ is new.
+        """
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        staging = self.project / "staging"
+        staging.mkdir()
+        for f in (self.calc, self.other):
+            shutil.copy(f, staging / f.name)
+        self.other.unlink()
+
+        self.assertEqual(
+            self._delta(v1, staging),
+            (set(), {"project/staging/calc.py", "project/staging/other.py"}, {"other.py"}))
+        delta, err = self._delta_document(v1, staging)
+        self.assertIn("Added (2): calc.py, other.py", delta)
+        self.assertIn("Only 1 of the 2 files listed in the snapshot", delta)
+        self.assertIn(f"{staging} holds 2", err)
+
+    def test_since_names_the_directory_it_found_when_files_moved(self):
+        """
+        `mkdir src; mv *.py src/`, then `--since` on src/: seen from the
+        paths alone, it can't be told from a snapshot made inside src/ and
+        compared from its parent. The answer stays "No changes detected",
+        as in 4.7.1, but stderr says which directory was used.
+        """
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        src = self.project / "src"
+        src.mkdir()
+        for f in (self.calc, self.other):
+            f.rename(src / f.name)
+
+        delta, err = self._delta_document(v1, src)
+        self.assertIn("No changes detected", delta)
+        self.assertNotIn("listed in the snapshot", delta)
+        self.assertIn(f"were found from {src}", err)
+
+    def test_since_in_a_worktree_nested_in_its_repository(self):
+        """
+        Coding agents work in a worktree placed inside the repository
+        (project/.wt/feat). Snapshot made there, one file deleted, another
+        edited. The repository above still had all its files, more than
+        the worktree, and was taken for the snapshot's directory: every
+        file came out as added, and every path as deleted.
+        """
+        feat = self.project / ".wt" / "feat"
+        feat.mkdir(parents=True)
+        for root in (self.project, feat):
+            for name in ("a.py", "b.py", "c.py"):
+                (root / name).write_text(f"NAME = '{name}'\n", encoding="utf-8")
+        os.chdir(feat)
+        v1 = self.tmp / "v1.md"
+        from code_assembler.core import assemble_codebase
+        assemble_codebase(paths=["."], extensions=[".py"], output=str(v1), show_progress=False)
+
+        (feat / "a.py").unlink()
+        (feat / "b.py").write_text("NAME = 'edited'\n", encoding="utf-8")
+        self.assertEqual(self._delta(v1, feat),
+                         ({"project/.wt/feat/b.py"}, set(), {"a.py"}))
+
+    def test_since_with_an_absolute_path_going_through_a_symlink(self):
+        """
+        Snapshot of the current directory, then `--since` with the
+        absolute path of the same directory through a symlink. The current
+        directory is known by its real path, the files by the other one:
+        nothing matched, and everything was both added and deleted.
+        """
+        link = self.tmp / "link"
+        self._link_directory(link, self.project)
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+
+        self.assertEqual(self._delta(v1, link), (set(), set(), set()))
+        delta, err = self._delta_document(v1, link)
+        self.assertIn("No changes detected", delta)
+        self.assertEqual(err, "")
+
+    def test_since_reports_a_new_link_to_a_known_directory(self):
+        """
+        Resolving every link before comparing would hide this one: a new
+        directory link inside the project leads to files the snapshot
+        knows, under paths it doesn't. Links are only resolved to get into
+        the project, not within it.
+        """
+        pkg = self.project / "pkg"
+        pkg.mkdir()
+        self.calc.rename(pkg / "calc.py")
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        self._link_directory(self.project / "alias", pkg)
+
+        _, added, deleted = self._delta(v1, self.project / "alias")
+        self.assertEqual((added, deleted), ({"project/alias/calc.py"}, set()))
+
+    def test_since_through_an_outer_link_reports_a_new_link_inside_the_project(self):
+        """
+        The two cases above at once: the project is reached through a link
+        (link -> project), and holds a new link (alias -> pkg). Resolving
+        the whole path went through both, and paired link/alias/calc.py
+        with pkg/calc.py: on link/alias alone, the delta said "No changes
+        detected"; on link, the real pkg/calc.py came out as new. Only the
+        way into the project is resolved, and the rest is kept as is.
+        """
+        pkg = self.project / "pkg"
+        pkg.mkdir()
+        self.calc.rename(pkg / "calc.py")
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        link = self.tmp / "link"
+        self._link_directory(link, self.project)
+        self._link_directory(self.project / "alias", pkg)
+
+        expected = (set(), {"link/alias/calc.py"}, set())
+        with self.subTest(scope="link/alias"):
+            self.assertEqual(self._delta(v1, link / "alias"), expected)
+        with self.subTest(scope="link"):
+            # Listed by hand: rglob() doesn't go through links
+            from code_assembler.delta import get_delta
+            files = {str(link / f) for f in ("other.py", "pkg/calc.py", "alias/calc.py")}
+            self.assertEqual(
+                get_delta(str(v1), files), (set(), {str(link / "alias/calc.py")}, set()))
+
+    def test_since_through_a_link_next_to_the_project_and_its_shared_files(self):
+        """
+        Snapshot of project/ and ../shared, then `--since` through a link
+        sitting next to both. The link is not in the project, even though
+        it is in the directory holding all of the snapshot's files.
+        """
+        from code_assembler.core import assemble_codebase
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        (shared / "x.py").write_text("X = 1\n", encoding="utf-8")
+        link = self.tmp / "link"
+        self._link_directory(link, self.project)
+        os.chdir(self.project)
+        v1 = self.tmp / "v1.md"
+        assemble_codebase(paths=[".", "../shared"], extensions=[".py"],
+                          output=str(v1), show_progress=False)
+        self.assertEqual(self._delta(v1, link), (set(), set(), set()))
+
+    def test_since_warns_that_a_changed_file_may_be_missing(self):
+        """
+        Snapshot made in project/, then `--since .` from project/api.
+        api/__init__.py has just been emptied: compared with the empty
+        __init__.py of the root, it looks unchanged and is not in the
+        delta. The summary spoke of files wrongly added or deleted only.
+        """
+        api = self.project / "api"
+        api.mkdir()
+        (self.project / "__init__.py").write_text("", encoding="utf-8")
+        (api / "__init__.py").write_text("VERSION = 1\n", encoding="utf-8")
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        (api / "__init__.py").write_text("", encoding="utf-8")
+
+        os.chdir(api)
+        delta, err = self._delta_document(v1, api)
+        self.assertNotIn("Modified", delta)
+        for text in (delta, err):
+            self.assertIn("If the snapshot was made there", text)
+            self.assertIn("a changed file may be missing", text)
+
+    def test_since_says_so_when_a_snapshot_with_mixed_paths_cannot_be_located(self):
+        """
+        Snapshot made from project/ of its own files and of ../shared:
+        some keys climb, others don't. From the parent directory, neither
+        it nor any directory above the files has them all, and none is
+        guessed. Everything is new, as the delta and stderr must say; and
+        nothing is "deleted", since nothing is known to be missing.
+        """
+        from code_assembler.core import assemble_codebase
+        shared = self.tmp / "shared"
+        shared.mkdir()
+        (shared / "x.py").write_text("X = 1\n", encoding="utf-8")
+        os.chdir(self.project)
+        v1 = self.tmp / "v1.md"
+        assemble_codebase(paths=[".", "../shared"], extensions=[".py"],
+                          output=str(v1), show_progress=False)
+
+        os.chdir(self.tmp)
+        delta, err = self._delta_document(v1, self.project, shared)
+        self.assertIn("Added (3): calc.py, other.py, x.py", delta)
+        self.assertIn("could not be located", delta)
+        self.assertNotIn("Deleted", delta)
+        self.assertNotIn("Modified", delta)
+        self.assertIn("every file is treated as new", err)
+
+    def test_since_does_not_answer_no_changes_when_the_snapshot_cannot_be_located(self):
+        """
+        Every file of the snapshot is gone and none replaced them: no
+        directory can be retained, and there is nothing to list. The
+        summary must not say "No changes detected".
+        """
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+        for f in (self.calc, self.other):
+            f.unlink()
+        delta, _ = self._delta_document(v1, self.project)
+        self.assertIn("could not be located", delta)
+        self.assertNotIn("No changes", delta)
+
+    def test_since_does_not_list_files_out_of_scope_as_deleted(self):
+        """
+        Snapshot of the whole project, then `--since` on one directory:
+        every file outside of it was announced as deleted, though it was
+        still there. Only files gone from the disk are deleted.
+        """
+        pkg, docs = self.project / "pkg", self.project / "docs"
+        for d in (pkg, docs):
+            d.mkdir()
+            (d / "conf.py").write_text(f"NAME = '{d.name}'\n", encoding="utf-8")
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+
+        self.assertEqual(self._delta(v1, pkg), (set(), set(), set()))
+        (docs / "conf.py").unlink()
+        self.assertEqual(self._delta(v1, pkg), (set(), set(), {"docs/conf.py"}))
+
     def test_since_reports_a_new_directory_holding_a_copy_of_a_known_file(self):
         """
         Same working directory all along. A snapshot of `.` has other.py
@@ -926,18 +1210,45 @@ class TestSinceSameMinute(unittest.TestCase):
             os.chdir(made_from)
             v1 = self._assemble("v1.md")
             for run_from in places:
+                if (made_from, run_from) == (self.project, api):
+                    continue  # api/calc.py is a namesake of calc.py: next test
                 with self.subTest(made_from=made_from.name, run_from=run_from.name):
                     os.chdir(run_from)
                     self.assertEqual(self._delta(v1, self.project), (set(), set(), set()))
                     delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
                     self.assertIn("No changes detected", delta)
 
+    def test_since_from_a_directory_with_a_namesake_says_why_files_are_new(self):
+        """
+        The current directory wins as soon as one of the snapshot's files
+        exists there, even by accident: from project/api, calc.py exists,
+        though the snapshot was made from project/. Nothing changed, and
+        everything is reported: too much rather than too little, but not
+        without saying so, in the delta and on stderr.
+        """
+        api = self.project / "api"
+        api.mkdir()
+        (api / "calc.py").write_text("RATE = 'api'\n", encoding="utf-8")
+        os.chdir(self.project)
+        v1 = self._assemble("v1.md")
+
+        os.chdir(api)
+        modified, added, _ = self._delta(v1, self.project)
+        self.assertEqual(modified, {"project/api/calc.py"})
+        self.assertEqual(added, {"project/calc.py", "project/other.py"})
+
+        delta, err = self._delta_document(v1, self.project)
+        self.assertIn("Only 1 of the 3 files listed in the snapshot", delta)
+        self.assertIn(f"({api}), where 1 of its 3 files exists", err)
+        self.assertIn(f"{self.project} holds 3", err)
+
     def test_since_does_not_guess_between_two_possible_directories(self):
         """
         The only key is calc.py. From an unrelated directory, both
         project/ and project/copy/ have a calc.py: nothing says which one
         the snapshot was made from. Choosing could hide a new file, so no
-        file is paired, and copy/calc.py is in the delta.
+        file is paired, and copy/calc.py is in the delta. calc.py is not
+        reported as deleted: there is no knowing where to look for it.
         """
         self.other.unlink()
         os.chdir(self.project)
@@ -949,7 +1260,11 @@ class TestSinceSameMinute(unittest.TestCase):
         elsewhere = self.tmp / "elsewhere"
         elsewhere.mkdir()
         os.chdir(elsewhere)
-        self.assertEqual(self._delta(v1, copy), (set(), {"project/copy/calc.py"}, {"calc.py"}))
+        self.assertEqual(self._delta(v1, copy), (set(), {"project/copy/calc.py"}, set()))
+        delta, err = self._delta_document(v1, copy)
+        self.assertIn("could not be located", delta)
+        self.assertNotIn("Deleted", delta)
+        self.assertIn("every file is treated as new", err)
 
     def test_since_detects_edit_made_while_the_snapshot_was_being_assembled(self):
         """
@@ -1039,6 +1354,17 @@ class TestVersionFallback(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestRoadmapFollowsVersion(unittest.TestCase):
+
+    def test_readme_badge_follows_pyproject_version(self):
+        """The badge is edited by hand at each release, and nothing said when
+        it was forgotten."""
+        import re
+        import tomllib
+
+        root = Path(__file__).resolve().parent.parent
+        version = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(re.findall(r"img\.shields\.io/badge/version-(.+?)-blue", readme), [version])
 
     def test_roadmap_footer_and_shipped_follow_pyproject_version(self):
         """

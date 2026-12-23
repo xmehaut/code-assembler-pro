@@ -31,9 +31,9 @@ jobs:
       - name: Install from uv.lock
         run: uv sync --locked --extra dev --python ${{ matrix.python }}
 
-      # The temporary directory must be on the same drive as the checkout.
-      # On Windows runners it may not be, and code-assembler leaves out of
-      # its manifest any file on another drive than the working directory.
+      # The temporary directory is on the same drive as the checkout, which is
+      # not always the case by default on Windows runners. What happens to a
+      # file on another drive has its own test (TestAnotherDrive).
       - name: Tests
         run: uv run --no-sync pytest tests/ --junitxml="$REPORT"
         env:
@@ -54,6 +54,22 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
 
+  package:
+    name: Installed package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Both archives, and the wheel is built from the source one: as
+      # `python -m build` does for a release
+      - name: Build
+        run: uv build --python 3.13
+
+      - name: Install the wheel in a new environment, and use it
+        run: uv run --no-project --python 3.13 python .github/scripts/check_package.py dist/*.whl
+
   changelog:
     name: Changelog fragments
     runs-on: ubuntu-latest
@@ -69,6 +85,10 @@ jobs:
 
       - name: Fragments can be read
         run: uv run --no-sync towncrier build --draft --version 0.0.0
+
+      - name: CHANGELOG.md is only changed by a release
+        if: github.event_name == 'pull_request'
+        run: uv run --no-sync python .github/scripts/check_changelog.py origin/main
 
       # No user-visible change? Add an `internal` fragment: see AGENTS.md.
       - name: The pull request adds a fragment

@@ -43,6 +43,13 @@ to confirm what you're looking at or how to act on it. A hidden
 file is what `--rebuild` actually parses; the frontmatter is there so you
 don't have to go looking for it.
 
+Before relying on the content, read the `## Stats` section: it names the
+files that were left out, the paths that were asked for and not found, and
+the files whose text may be wrong because their encoding was guessed or some
+of their bytes are invalid. If you edit a
+file with `�` in it, leave those characters where they are: they stand
+for bytes that `--rebuild` puts back.
+
 If the frontmatter also has a `module:` field, the file is one output of a
 multi-module (monorepo) batch — see the `modules` section below for what
 that implies.
@@ -57,6 +64,12 @@ to mention `<!-- CODE_ASSEMBLER_METADATA -->` or `[TRUNCATED]` in prose
 literally describe these markers), and a directory's README content
 injected between two files. Manual regex parsing risks reconstructing the
 project incorrectly on any of these.
+
+If you give back an edited snapshot, keep its structure, so that
+`--rebuild` can tell each file from what it quotes: every file with its
+heading and its closing fence, and the metadata block at the end. The fence
+around a file must stay longer than any fence in it. If you add a code
+block to a file surrounded by three backticks, use four around the file.
 
 ## Describing what a file contains
 
@@ -149,11 +162,23 @@ file — don't let the two drift again by restating a roadmap decision here.
 
 ## Known pitfalls / rules to follow
 
+**Source files are read and written as bytes.** Never `read_text()`,
+`write_text()` or `open()` in text mode for a file that `--rebuild` must
+give back: Python converts line endings silently, differently on each
+system, which is how CRLF files used to be rewritten. Go through
+`decode_source` / `encode_source` (file_io.py). What the snapshot's text
+can't carry (line endings, encoding) goes in `formats`, in the metadata
+block, not in the text: an LLM would not keep it there.
+
 **`pyproject.toml` and `uv.lock` change together.** Any change to the
 dependencies (extras included) or to the version in `pyproject.toml` is
 followed by `uv lock`, and `uv.lock` goes in the same commit. The lock
 records the project's own version too, so even a version bump makes it
 stale; CI installs with `uv sync --locked` and fails on a stale lock.
+
+The tests run on `src/`. What only shows in the installed package (a
+template outside of `package-data`, an undeclared dependency) is checked by
+`.github/scripts/check_package.py`, in CI and before a release.
 
 **CLI + `--config`: overrides must be forwarded explicitly — except for a
 `modules` config, where they're rejected outright.**
@@ -185,16 +210,22 @@ as an em-dash was enough to crash the whole batch. Fixed by passing
 splices generated text into a document via `re.sub`, use the same pattern —
 don't reintroduce a bare string replacement.
 
-**Self-referential documents: use the *last* match, never the first, for
-anything that's supposed to be unique.** Two real bugs, both found only by
-running this tool on its own source tree (where the documentation
-naturally describes the tool's own markers in prose):
-- `_extract_metadata` (rebuilder.py) used to take `re.search()`'s first
-  match. `core.py` always appends the real metadata block after all file
-  content, so it's structurally guaranteed to be the *last* match, not
-  necessarily the only one — any file whose prose describes this feature
-  (a CHANGELOG entry reading `` "...`<!-- CODE_ASSEMBLER_METADATA ... -->`"... ``)
-  creates an earlier, non-JSON decoy.
+**Self-referential documents: the content of a file can hold any marker of
+a snapshot.** Real bugs, most of them found only by running this tool on
+its own source tree (where the documentation naturally describes the
+tool's own markers in prose):
+- The metadata block used to be the first match of a regex, then the last
+  one. Neither is right: a file documenting the marker
+  (`` "...`<!-- CODE_ASSEMBLER_METADATA -->`"... ``) starts a match that runs
+  until the real block and swallows it, and an LLM may mention the marker
+  after the real block. `find_metadata` (snapshot.py), shared by
+  `--rebuild` and `--since`, tries the markers from the end and reads the
+  JSON itself.
+- A file quoting another one's header and code used to be cut there, or its
+  example used to replace the real file. The structure of a snapshot is
+  written and read in snapshot.py only: a fence longer than any in the
+  content, a reading in order, and the hashes to decide. Snapshots made by
+  4.7 have neither, and still go through the regexes of rebuilder.py.
 - The truncation-warning check used to do a bare `"[TRUNCATED]" in content`
   substring search. `core.py`, `rebuilder.py`, and the test suite all
   legitimately contain that string without ever being truncated. Now
@@ -202,9 +233,10 @@ naturally describes the tool's own markers in prose):
   suffix.
 If you add another "does this special marker appear" check, ask whether the
 codebase being analyzed could itself be this one (or could describe this
-tool) — if so, anchor on structure (last match, suffix, whatever the real
-marker's actual invariant is), not a bare substring search anywhere in the
-document.
+tool) — if so, anchor on structure (the fence, the hash, a suffix, whatever
+the real marker's actual invariant is), not on a bare search anywhere in
+the document. `test_random_documents_come_back_identical` is the test to
+extend with the new marker.
 
 **Tree-sitter is an optional dependency, never mandatory.**
 Compression (`--compress`) relies on stdlib `ast` for Python (always
@@ -242,15 +274,33 @@ rapport, copie d'assets), placez-la après la vérification `if self.dry_run`
 et assurez-vous qu'elle ne déclenche pas de création de répertoire ou de
 fichier. Couvert par `test_dry_run` dans `test_rebuild.py`.
 
-**Metadata paths are relative to the CWD, not the assembled root.**
-`generate_metadata_block()` records each file's path relative to
-`os.getcwd()` at assembly time, not to any common root of the paths being
-assembled. Running from a different directory than the analyzed tree
-produces manifest entries like `"../../../../AppData/Local/Temp/.../file.py"`
-— harmless (a full run and a later `--since` run against it still agree,
-since both compute paths the same way), but don't assume the manifest's
-keys are clean relative paths from the project root if you build something
-that reads it directly.
+**A file has one key, given by `file_key` (paths.py), and nothing else.**
+It is the path in its header, in the metadata block and in *Stats*. When
+each place computed its own, a project assembled from an absolute path
+could not be rebuilt, and a file on another Windows drive was in the
+document but not in the metadata, so `--rebuild` lost it without a word.
+Keys are relative to the current directory, not to a root of the paths
+being assembled: run from elsewhere, they start with `../`, and a file on
+another drive is `_drives/D/lib/a.py`. Don't take a key for a path to
+write to or to open: `without_common_climb` and `reason_to_refuse` are for
+`--rebuild`, `path_on_drive` for `--since`. Compare the components of a
+path, never its text: `app/[...slug]/page.tsx` holds `..`.
+
+**Exclusion patterns are compared with the paths as they were given, never
+with what is above them.** `_excluded_by` (core.py) is the only place that
+decides, for the assembly, `--since` and the READMEs. A pattern without `/`
+is compared with the name of each file or directory met in the walk: a
+project in `/home/me/build/` used to give an empty snapshot. A pattern with
+`/` is compared with the whole path, so don't make the path relative first:
+an absolute pattern would let through what it excludes.
+
+**No empty snapshot.** `assemble()` raises if there is no file to assemble,
+and says why (`_why_nothing`). An empty delta is a result.
+
+**A file is assembled once, whatever the paths given.** With `. src`,
+`_is_new` (core.py) skips the second visit. Two copies would make `files:`
+wrong, which `--rebuild` compares with the metadata, and an LLM could edit
+only one of them.
 
 ## Testing conventions
 
@@ -268,7 +318,8 @@ way.
 
 ## Changelog fragments
 
-Don't edit `CHANGELOG.md` by hand. Since 4.8.0 it is assembled at release
+Don't edit `CHANGELOG.md` by hand: CI refuses it, unless the version changes
+too. Since 4.8.0 it is assembled at release
 time by [towncrier](https://towncrier.readthedocs.io/) from fragments in
 `changelog.d/`. Any change a user can see (a fix, a new option, a changed
 default, a corrected doc) adds its fragment **in the same commit**:

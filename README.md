@@ -20,7 +20,7 @@ Copy-pasting raw files into a chat window leads to context loss. **Code Assemble
 2.  **♻️ Bidirectional Workflow:** Use `--rebuild` to turn an AI's Markdown response back into a physical directory structure.
 3.  **⏱️ Token Efficiency:** Use `--since` (Delta Mode) to send only modified files, saving thousands of tokens.
 4.  **✂️ Smart Compression:** Use `--compress` to reduce a dependency's code to signatures + docstrings only — dramatically shrinking token count while preserving full structural context.
-5.  **🛡️ Metadata Manifest:** Injects a hidden JSON manifest for 100% reliable project reconstruction and change tracking.
+5.  **🛡️ Metadata Manifest:** Injects a hidden JSON manifest for project reconstruction and change tracking. A file you didn't modify is rebuilt byte for byte, line endings and encoding included ([what isn't](#what-a-rebuild-gives-back)).
 6.  **🗂️ Monorepo-Aware:** Assemble every sub-project in one pass with `modules` — one Markdown file each, cross-linked so an agent knows what else exists without opening it first.
 
 ---
@@ -97,6 +97,21 @@ code-assembler --rebuild refactored_codebase.md --output-dir ./restored_project
 ```
 The full loop: assemble → paste into your LLM → ask for changes → save the response → `--rebuild` it back into place. Every generated snapshot carries a hidden metadata manifest, so this round-trip works even weeks later.
 
+#### What a rebuild gives back
+
+An unmodified file comes back with the same bytes: line endings (LF, CRLF, CR), encoding and byte order mark included, on any system. A modified file keeps its line endings and encoding. Except:
+
+- **Truncated or compressed files** (`--compress`, or larger than the size limit): the snapshot only holds part of them.
+- **Mixed line endings:** the most frequent one is used throughout. Both the assembly and `--rebuild` say so.
+
+`--rebuild` lists the files whose content is not the original one. Check that you, or your LLM, did edit each of them. If the file itself can't be told from an example quoting it in another file, because both the file and its fences were edited, it isn't written, and a message says so.
+
+Each file is written under `--output-dir`, at its path relative to the directory the snapshot was made from. If all the files were beside that directory (`../p/src`, or an absolute path given from elsewhere), the common `../` is dropped. If only some were (`src ../shared`), those are refused: assemble from a directory that holds them all. Files that were on another Windows drive go in `_drives/D/…`.
+
+**If a file of the snapshot is missing, `--rebuild` says which and exits with code 1.** The others are written.
+
+A file that isn't UTF-8 also comes back intact if unmodified. It is read in the encoding it declares (`# -*- coding: … -*-`, `<?xml encoding="…"?>`), or else in a guessed one, and then some characters may be wrong in the snapshot. In a UTF-8 file with a few invalid bytes, those are shown as `�`. If its bytes couldn't be restored, a file is left out. The *Stats* section of the snapshot names all of these files, and the ones left out for another reason, such as their size.
+
 ### 4. Compress a Dependency (The "Skeleton" Workflow)
 Generate a lightweight snapshot of a third-party package — full structure, minimal tokens:
 ```bash
@@ -138,11 +153,11 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 
 | Option | Description |
 |--------|-------------|
-| `paths` | Files or directories to analyze |
+| `paths` | Files or directories to analyze. If there is no file to assemble, nothing is written and the exit code is 1 |
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |
@@ -152,7 +167,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--description` | Free-text description embedded in the frontmatter |
 | `--config` / `-c` | Load a JSON configuration file |
 | `--save-config` | Save the current CLI flags to a JSON file (no wizard needed) |
-| `--exclude` / `-x` | Patterns to exclude (added to defaults) |
+| `--exclude` / `-x` | Patterns to exclude (added to defaults). Without `/` (`build`, `*.egg`): the names in the paths given, never the directories above. With `/` (`src/generated`): the whole path |
 | `--show-excludes` | Print the full list of default exclusion patterns |
 | `--no-recursive` | Disable recursion into subdirectories (default: recursive) |
 | `--no-readmes` | Disable automatic README inclusion for folder context |

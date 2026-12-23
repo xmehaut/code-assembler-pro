@@ -135,10 +135,12 @@ class FileEntry:
     size_bytes: int = 0
     line_count: int = 0
     sha256: Optional[str] = None  # "sha256:<hex>" of the source bytes, files only
+    format: Dict[str, str] = field(default_factory=dict)  # file_io.SourceText.format
+    key: str = ""  # paths.file_key, files only
 
     @property
     def name(self) -> str:
-        return Path(self.path).name
+        return Path(self.path).name or "."
 
     @property
     def is_file(self) -> bool:
@@ -161,6 +163,8 @@ class CodebaseStats:
     largest_file: Optional[tuple] = None
     max_depth: int = 0
     skipped_files: List[str] = field(default_factory=list)
+    doubtful_files: List[str] = field(default_factory=list)
+    missing_paths: List[str] = field(default_factory=list)
 
     def update_largest_file(self, path: str, size: int):
         if not self.largest_file or size > self.largest_file[1]:
@@ -176,8 +180,13 @@ class CodebaseStats:
         self.files_by_ext[extension] += 1
 
     def skip_file(self, path: str, reason: str = ""):
-        entry = f"{path}" + (f" ({reason})" if reason else "")
-        self.skipped_files.append(entry)
+        """A file left out. `path` is shown in the snapshot, which is
+        shared: it must be relative, and `reason` must not hold another."""
+        self.skipped_files.append(f"`{path}`" + (f": {reason}" if reason else ""))
+
+    def doubt_file(self, path: str, reason: str):
+        """A file whose text may be wrong. Same rule as `skip_file`."""
+        self.doubtful_files.append(f"`{path}`: {reason}")
 
 
 def derive_module_output(root_output: str, module_name: str) -> str:

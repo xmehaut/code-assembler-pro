@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=77.0.3"] # the first one that reads `license = "MIT"`
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "code-assembler-pro"
 version = "4.7.1"
@@ -5,7 +9,8 @@ description = "Consolidate your codebase into structured Markdown context for LL
 readme = "README.md"
 requires-python = ">=3.12"
 
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 
 authors = [
     {name = "Xavier Mehaut", email = "xavier.mehaut@gmail.com"}
@@ -16,7 +21,6 @@ classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Topic :: Software Development :: Documentation",
     "Topic :: Text Processing :: Markup :: Markdown",
@@ -107,7 +111,6 @@ code-assembler = "code_assembler.cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-license-files = []
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -10,14 +10,27 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Set, Dict
+from typing import Any, Dict, List, Optional, Set
 
 from .analyzers import ArchitectureAnalyzer
 from .config import AssemblerConfig, FileEntry, CodebaseStats
 from .constants import README_FILENAMES, EMOJI
-from .file_io import read_file_content, read_file_head
+from .file_io import (
+    SourceText, UnrestorableSourceError, decode_source, describe_doubt, read_context,
+    read_source_head,
+)
 from .formatters import MarkdownFormatter
-from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256
+from .paths import file_key, path_from_here
+from .snapshot import frontmatter_int
+from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256, bytes_sha256, warn
+
+
+def _display_path(file_path: str) -> str:
+    """Shortest unambiguous path for a message on stderr."""
+    try:
+        return os.path.relpath(file_path)
+    except ValueError:  # other drive (Windows)
+        return file_path
 
 
 class CodebaseAssembler:
@@ -39,6 +52,10 @@ class CodebaseAssembler:
         self.toc_entries: List[FileEntry] = []
         self.content_buffer: List[str] = []
         self.formatter = MarkdownFormatter()
+        self._seen: Set[str] = set()
+        self._walk_from(os.curdir)
+        self._not_used: Dict[str, str] = {}  # {path given: why it is not used}
+        self._excluded_names: List[str] = []
 
         # Compression (v4.5) — initialised once so parsers load a single time
         self.compressor = None
@@ -46,30 +63,96 @@ class CodebaseAssembler:
             from .compressor import CodeCompressor
             self.compressor = CodeCompressor(config.extensions)
 
-    def _collect_all_files(self) -> Set[str]:
+    def _walk_from(self, path: str) -> None:
+        """
+        Start from one of the paths given. The walk keeps the paths as they
+        are given, since the exclusion patterns are compared with them: with an
+        absolute path, a pattern may be absolute too. For anything else, see
+        `_path_from_here`.
+        """
+        self._given, self._from_here = path, path_from_here(path)
+
+    def _path_from_here(self, path: str) -> str:
+        """The path of a file or directory met in the walk, relative to the
+        current directory if it is in it: see `paths.path_from_here`."""
+        return os.path.join(self._from_here, os.path.relpath(path, self._given))
+
+    def _key(self, path: str) -> str:
+        return file_key(self._path_from_here(path))
+
+    def _is_new(self, path: str) -> bool:
+        """
+        Whether a file or directory is met for the first time: with `. src`,
+        src/ is met twice. A file has one place in a snapshot. Given twice, an
+        LLM may edit one copy only, and `--rebuild` can't tell which is right.
+        """
+        key = os.path.normcase(self._key(path))
+        if key in self._seen:
+            return False
+        self._seen.add(key)
+        return True
+
+    def _excluded_by(self, path: str) -> Optional[str]:
+        """
+        The pattern that excludes a file or directory met in the walk, or None.
+        The directories above it were compared when they were met. Those above
+        a path given by the user never are.
+        """
+        return should_exclude(path, self.config.exclude_patterns, above=os.path.dirname(path))
+
+    def _paths_to_walk(self) -> List[str]:
+        """The paths given, without those that are missing or excluded. A file
+        given by its own path is never excluded."""
+        paths = []
+        for given in self.config.paths:
+            path = str(Path(given)) if given else given
+            if not os.path.exists(path):
+                self._not_used[given] = "not found"
+                self.stats.missing_paths.append(file_key(path_from_here(path)) if path else '""')
+            elif os.path.isdir(path) and (pattern := self._excluded_by(path)):
+                self._not_used[given] = f'excluded by the pattern "{pattern}"'
+            else:
+                paths.append(path)
+        return paths
+
+    def _why_nothing(self) -> str:
+        """Why there is no file to assemble, with the paths as they were given."""
+        walked = [path for path in self.config.paths if path not in self._not_used]
+
+        def some(items: List[str]) -> str:
+            return ", ".join(items[:5]) + (f" and {len(items) - 5} more" if len(items) > 5 else "")
+
+        reasons = [f'"{path}" {reason}' for path, reason in self._not_used.items()]
+        if self.stats.skipped_files:
+            reasons.append(f"left out: {some(self.stats.skipped_files)}")
+        elif walked:
+            reason = (f"no {some(self.config.extensions + self.config.exact_filenames)} file in "
+                      + some([f'"{path}"' for path in walked]))
+            if self._excluded_names:
+                reason += f" (excluded: {some(self._excluded_names)})"
+            reasons.append(reason)
+        return f"No file to assemble, so nothing was written: {'; '.join(reasons)}"
+
+    def _collect_all_files(self, paths: List[str]) -> Set[str]:
         """Collect all candidate files without processing them."""
         result: Set[str] = set()
-        for path in self.config.paths:
-            if not os.path.exists(path):
-                continue
+        for path in paths:
+            self._walk_from(path)
             if os.path.isfile(path):
                 if self._matches_file(Path(path)):
-                    result.add(os.path.abspath(path))
+                    result.add(os.path.abspath(self._path_from_here(path)))
             elif os.path.isdir(path):
                 self._collect_dir(path, result)
         return result
 
     def _collect_dir(self, dir_path: str, result: Set[str]) -> None:
         """Recursively traverse a directory to collect file paths."""
-        current = Path(dir_path)
-        if should_exclude(str(current), self.config.exclude_patterns):
-            return
         try:
-            for item in sorted(current.iterdir(), key=lambda p: p.name.lower()):
-                if should_exclude(str(item), self.config.exclude_patterns):
+            for item in sorted(Path(dir_path).iterdir(), key=lambda p: p.name.lower()):
+                if self._excluded_by(str(item)):
                     continue
                 if item.is_file() and self._matches_file(item):
-                    result.add(os.path.abspath(str(item)))
+                    result.add(os.path.abspath(self._path_from_here(str(item))))
                 elif item.is_dir() and self.config.recursive:
                     self._collect_dir(str(item), result)
         except PermissionError:
@@ -90,26 +173,32 @@ class CodebaseAssembler:
         Handles large files by truncating them if configured.
         When compression is active, reduces content to signatures + docstrings.
         """
-        if self.since_filter is not None and os.path.abspath(file_path) not in self.since_filter:
+        if (self.since_filter is not None
+                and os.path.abspath(self._path_from_here(file_path)) not in self.since_filter):
             return False
+        if not self._is_new(file_path):
+            return False
+        key = self._key(file_path)
 
         try:
-            # Before reading the content, never after: if the file is edited
-            # while the assembly runs, the recorded hash is then the old
-            # one, and the next --since reports the file. The other way
-            # round, the new hash would sit next to the old content, and
-            # the edit would never be reported.
-            digest = file_sha256(file_path)
+            # The hash must be the one of the content that goes in the
+            # snapshot. If the file is edited while the assembly runs and
+            # the new hash sits next to the old content, --since never
+            # reports the edit: hash the very bytes that are decoded, or,
+            # for a truncated file, hash it before reading it.
             size_bytes = os.path.getsize(file_path)
             size_mb = size_bytes / (1024 * 1024)
             content = ""
+            file_format = {}
             is_truncated = False
 
             if size_mb > self.config.max_file_size_mb:
                 if self.config.truncate_large_files:
                     limit = self.config.truncation_limit_lines
-                    content = read_file_head(file_path, limit)
-                    content += (
+                    digest = file_sha256(file_path)
+                    source = read_source_head(file_path, limit)
+                    self._report_doubt(file_path, source)
+                    content = source.text + (
                         f"\n\n# ... [TRUNCATED] ...\n"
                         f"# Content truncated because > {self.config.max_file_size_mb}MB.\n"
                         f"# Only the first {limit} lines are shown for context."
@@ -118,17 +207,24 @@ class CodebaseAssembler:
                     if self.config.show_progress:
                         print(f"  {EMOJI['warning']}  Truncated (too large): {Path(file_path).name}")
                 else:
-                    self.stats.skip_file(file_path, f"too large: {size_mb:.1f}MB")
+                    self.stats.skip_file(key, f"too large: {size_mb:.1f}MB")
                     return False
             else:
-                content = read_file_content(file_path)
+                data = Path(file_path).read_bytes()
+                digest = bytes_sha256(data)
+                source = decode_source(data)
+                content, file_format = source.text, source.format
+                self._report_doubt(file_path, source)
+                self._warn_about_line_endings(file_path, file_format)
 
-        except OSError as e:
-            self.stats.skip_file(file_path, f"system error: {e}")
+        except UnrestorableSourceError as e:
+            warn(f"{_display_path(file_path)}: left out of the snapshot: {e}.")
+            self.stats.skip_file(key, str(e))
             return False
-
-        if content.startswith("[ERROR]"):
-            self.stats.skip_file(file_path, "read error")
+        except OSError as e:
+            # str(e) holds the path as the system knows it: for stderr only
+            warn(f"{_display_path(file_path)}: left out of the snapshot: {e}.")
+            self.stats.skip_file(key, f"read error: {e.strerror or type(e).__name__}")
             return False
 
         # Compression injection — skipped for truncated files to avoid double-mangling
@@ -137,7 +233,7 @@ class CodebaseAssembler:
 
         line_count = count_lines(content)
         md_block = self.formatter.format_file_block(
-            file_path=file_path, content=content, depth=depth,
+            file_path=key, content=content, depth=depth,
             size_bytes=size_bytes, line_count=line_count
         )
 
@@ -145,8 +241,8 @@ class CodebaseAssembler:
         self.stats.add_file(get_file_extension(file_path), line_count, size_bytes)
         self.stats.update_largest_file(file_path, size_bytes)
         self.toc_entries.append(FileEntry(
-            path=file_path, type='file', depth=depth,
-            size_bytes=size_bytes, line_count=line_count, sha256=digest
+            path=file_path, key=key, type='file', depth=depth,
+            size_bytes=size_bytes, line_count=line_count, sha256=digest, format=file_format
         ))
 
         if self.config.show_progress and not is_truncated:
@@ -155,25 +251,45 @@ class CodebaseAssembler:
 
         return True
 
+    def _report_doubt(self, file_path: str, source: SourceText) -> None:
+        """
+        Say, on stderr and in the snapshot, that a text may be wrong. An
+        encoding that is certain is only reported on stderr.
+        """
+        doubt = describe_doubt(source)
+        encoding = source.format.get("encoding", "utf-8")
+        if doubt:
+            warn(f"{_display_path(file_path)}: {doubt}.")
+            self.stats.doubt_file(self._key(file_path), doubt)
+        elif not encoding.startswith("utf-8"):
+            warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, as the file says.")
+
+    @staticmethod
+    def _warn_about_line_endings(file_path: str, file_format: Dict[str, Any]) -> None:
+        if file_format.get("eol") == "mixed":
+            warn(f"{_display_path(file_path)}: mixed line endings, a snapshot can't say which "
+                 f"line has which: a rebuild will use {file_format['main_eol'].upper()} "
+                 "throughout.")
+
     def process_readme(self, dir_path: str, depth: int = 0) -> bool:
         """Process README file if it exists in the directory for context."""
         for readme_name in README_FILENAMES:
             readme_path = os.path.join(dir_path, readme_name)
-            if os.path.exists(readme_path) and not should_exclude(readme_path, self.config.exclude_patterns):
-                content = read_file_content(readme_path)
-                if not content.startswith("[ERROR]"):
-                    self.content_buffer.append(self.formatter.format_readme_context(content, depth))
-                    if self.config.show_progress:
-                        print(f"  {EMOJI['readme']}  README found: {readme_name}")
-                    return True
+            if os.path.exists(readme_path) and not self._excluded_by(readme_path):
+                try:
+                    source = read_context(readme_path)
+                except OSError:
+                    continue
+                self._report_doubt(readme_path, source)
+                self.content_buffer.append(self.formatter.format_readme_context(source.text, depth))
+                if self.config.show_progress:
+                    print(f"  {EMOJI['readme']}  README found: {readme_name}")
+                return True
         return False
 
     def process_directory(self, dir_path: str, depth: int = 0) -> None:
         """Process a directory recursively."""
         current_path = Path(dir_path)
-        if should_exclude(str(current_path), self.config.exclude_patterns):
-            return
-
         if self.config.show_progress:
             print(f"{'  ' * depth}{EMOJI['folder']} {current_path.name}")
 
@@ -183,30 +299,46 @@ class CodebaseAssembler:
 
             items = sorted(current_path.iterdir(), key=lambda p: p.name.lower())
             for item in items:
-                if should_exclude(str(item), self.config.exclude_patterns):
+                if self._excluded_by(str(item)):
+                    if item.is_dir():
+                        self._excluded_names.append(f"{item.name}/")
+                    elif self._matches_file(item):
+                        self._excluded_names.append(item.name)
                     continue
                 if item.is_file() and self._matches_file(item):
                     self.process_file(str(item), depth)
-                elif item.is_dir() and self.config.recursive:
+                elif item.is_dir() and self.config.recursive and self._is_new(str(item)):
                     self.content_buffer.append(self.formatter.format_directory_header(str(item), depth))
                     self.toc_entries.append(FileEntry(path=str(item), type='dir', depth=depth))
                     self.process_directory(str(item), depth + 1)
         except PermissionError:
-            self.stats.skip_file(str(current_path), "permission denied")
+            self.stats.skip_file(self._key(str(current_path)), "permission denied")
 
     def assemble(self) -> str:
-        """Assemble the complete codebase into a single Markdown string."""
+        """
+        Assemble the complete codebase into a single Markdown string.
+
+        Raises ValueError if there is no file to assemble: an empty snapshot is
+        the sign of a mistake, and must not replace a good one. An empty delta
+        is a result, as long as one of the paths exists.
+        """
         delta_summary = ""
-        if self.since and os.path.exists(self.since):
-            from .delta import get_delta, format_delta_summary
-            all_files = self._collect_all_files()
-            # One read of the snapshot: get_delta may hash every file, and
-            # warns on stderr when it has to fall back to dates.
-            modified, added, deleted = get_delta(self.since, all_files)
-            files_to_assemble = modified | added
-            self.deleted_files = deleted
+        paths = self._paths_to_walk()
+        if len(self.stats.missing_paths) == len(self.config.paths):
+            raise ValueError(self._why_nothing())
+        if self.since is not None:
+            if not os.path.isfile(self.since):
+                raise FileNotFoundError(f"--since: snapshot not found: {self.since}")
+            from .delta import compute_delta, format_delta_summary
+            all_files = self._collect_all_files(paths)
+            # One read of the snapshot: compute_delta may hash every file,
+            # and warns on stderr when it has to guess.
+            delta = compute_delta(self.since, all_files)
+            files_to_assemble = delta.modified | delta.added
+            self.deleted_files = delta.deleted
             self.since_filter = files_to_assemble
-            delta_summary = format_delta_summary(modified, added, deleted)
+            delta_summary = format_delta_summary(
+                delta.modified, delta.added, delta.deleted, delta.note)
 
             if self.config.show_progress:
                 print(f"\n{EMOJI['mag']} Delta mode: {len(files_to_assemble)} file(s) changed")
@@ -215,9 +347,8 @@ class CodebaseAssembler:
             compress_info = f" (compress={self.config.compress_level})" if self.config.compress else ""
             print(f"\n{EMOJI['rocket']} Starting assembly{compress_info}...\n")
 
-        for path in self.config.paths:
-            if not os.path.exists(path):
-                continue
+        for path in paths:
+            self._walk_from(path)
             if os.path.isfile(path):
                 if self._matches_file(Path(path)):
                     self.process_file(path)
@@ -237,11 +368,16 @@ class CodebaseAssembler:
                 # visually identical TOC entries, even though the real
                 # metadata manifest and each file's own content header
                 # always kept the full, correct, distinguishing path.
-                if should_exclude(str(Path(path)), self.config.exclude_patterns):
+                if not self._is_new(path):
                     continue
                 self.content_buffer.append(self.formatter.format_directory_header(path, 0))
                 self.toc_entries.append(FileEntry(path=path, type='dir', depth=0))
                 self.process_directory(path, depth=1)
+
+        if self.since is None and self.stats.total_files == 0:
+            raise ValueError(self._why_nothing())
+        for path, reason in self._not_used.items():
+            warn(f'"{path}" {reason}.')
 
         full_content = "".join(self.content_buffer)
         self.stats.total_chars = len(full_content)
@@ -318,21 +454,6 @@ def assemble_codebase(
     return content
 
 
-def _read_frontmatter_int(content: str, field: str) -> int:
-    """
-    Extract a plain integer field (e.g. "files: 12") from a document's own
-    already-written frontmatter. Used by `assemble_modules()`'s phase 2 to
-    recover phase 1's already-computed total_files/estimated_tokens without
-    re-walking the module's directory or needing a live CodebaseStats
-    object. A small regex on a known, self-produced format rather than a
-    full YAML parse — this project has no runtime dependency on PyYAML
-    (only its own test suite does), and adding one just for two integers
-    that were already computed once is unwarranted.
-    """
-    match = re.search(rf'^{re.escape(field)}: (\d+)$', content, re.MULTILINE)
-    return int(match.group(1)) if match else 0
-
-
 def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
     """
     Batch-assemble every module declared under a "modules" key
@@ -392,12 +513,9 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         module_config = dict(module_config)  # don't mutate the resolved dict
         try:
             paths = module_config.pop("paths")
-            # assemble_codebase() itself does not raise on a missing path —
-            # it silently walks nothing and produces a near-empty snapshot.
-            # That's tolerable for a single, deliberate invocation, but
-            # wrong for a batch: §10 explicitly names "bad path" as an
-            # expected per-module failure, so it must actually surface as
-            # one rather than silently succeed with 0 files.
+            # assemble_codebase() only warns about a missing path if another
+            # one exists. In a batch, §10 makes any missing path a failure of
+            # its module.
             missing = [p for p in paths if not Path(p).exists()]
             if missing:
                 raise FileNotFoundError(f"path(s) not found: {', '.join(missing)}")
@@ -416,8 +534,8 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
             )
 
             written = Path(output).read_text(encoding='utf-8')
-            total_files = _read_frontmatter_int(written, "files")
-            estimated_tokens = _read_frontmatter_int(written, "tokens_estimate")
+            total_files = frontmatter_int(written, "files") or 0
+            estimated_tokens = frontmatter_int(written, "tokens_estimate") or 0
 
             succeeded[name] = output
             batch_info[name] = {

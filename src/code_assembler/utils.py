@@ -9,9 +9,10 @@ import re
 import fnmatch
 import hashlib
 import subprocess
+import sys
 import platform
 from pathlib import Path, PurePosixPath
-from typing import List
+from typing import List, Optional
 
 from .constants import CHARS_PER_TOKEN
 
@@ -28,6 +29,16 @@ def normalize_path(path: str) -> str:
     if not path:
         return ""
     return str(PurePosixPath(path)).replace("\\", "/").lower().rstrip("/")
+
+
+def warn(message: str) -> None:
+    """Print a warning on stderr: stdout may be piped or parsed."""
+    print(f"  [!] {message}", file=sys.stderr)
+
+
+def bytes_sha256(data: bytes) -> str:
+    """`file_sha256` of a content already read."""
+    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def file_sha256(path: str) -> str:
@@ -47,13 +58,21 @@ def slugify_path(path: str) -> str:
     return re.sub(r'[^a-zA-Z0-9]', '_', path).lower()
 
 
-def should_exclude(path: str, exclude_patterns: List[str]) -> bool:
-    """Determine if a path should be excluded based on patterns."""
-    if not exclude_patterns:
-        return False
+def should_exclude(path: str, exclude_patterns: List[str], above: str = "") -> Optional[str]:
+    """
+    The pattern that excludes a path, or None.
+
+    A pattern without "/" (`build`, `*.egg`) is compared with each component
+    of the path, except those of `above`, the directory it is in: what is above
+    the project (`/home/me/build/project`) says nothing about its files. A
+    pattern with "/" (`src/generated`) is compared with the whole path.
+    """
+    def names(p: str) -> List[str]:
+        # "." and ".." are not names: `.*` doesn't exclude the current directory
+        return [part for part in normalize_path(p).split("/") if part not in ("", ".", "..")]
 
     path_norm = normalize_path(path)
-    path_parts: List[str] = [p for p in path_norm.split("/") if p]
+    path_parts = names(path)[len(names(above)):]
 
     for pattern in exclude_patterns:
         if not pattern:
@@ -63,22 +82,20 @@ def should_exclude(path: str, exclude_patterns: List[str]) -> bool:
 
         if "/" in clean_pattern or "\\" in clean_pattern:
             pattern_norm = normalize_path(clean_pattern)
-            if path_norm == pattern_norm:
-                return True
             if ("/" + pattern_norm + "/") in ("/" + path_norm + "/"):
-                return True
+                return pattern
             continue
 
         for part in path_parts:
             if part == clean_pattern:
-                return True
+                return pattern
             if "*" in clean_pattern or "?" in clean_pattern:
                 if fnmatch.fnmatch(part, clean_pattern):
-                    return True
+                    return pattern
             if clean_pattern.startswith(".") and part.endswith(clean_pattern):
-                return True
+                return pattern
 
-    return False
+    return None
 
 
 def estimate_tokens(text: str) -> int:
