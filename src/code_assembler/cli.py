@@ -238,6 +238,8 @@ def main() -> None:
                     print(f"  {EMOJI['error']} {name}: {err}")
                 total = len(succeeded) + len(failed)
                 print(f"\n{EMOJI['rocket']} {len(succeeded)}/{total} module(s) assembled")
+                if failed:
+                    sys.exit(1)
                 return
 
             content = result

@@ -400,7 +400,7 @@ code-assembler --config monorepo.json
     - { module: shared,   file: codebase_shared.md,   description: "",                             tokens: 8500 }
   ```
 - One bad module (bad path, permission error) doesn't abort the batch — the
-  rest still get built, and the failure is reported:
+  rest still get built, the failure is reported, and the exit code is 1:
   ```
     ✅ shared -> codebase_shared.md
     ✅ api -> codebase_api.md

@@ -109,7 +109,7 @@ Each file is therefore written twice. The body is not changed by phase 2.
 **Runtime failures** (missing path, permission error) concern one module. It is reported and the others are still
 assembled. In a batch, a path that does not exist is a failure, whereas `assemble_codebase()` alone only warns about it
 if another path exists. A module with no file to assemble fails too: nothing is written for it, and the file of a
-previous run is left as it is.
+previous run is left as it is. The command then exits with code 1, even if other modules were assembled.
 
 ```python
 {"succeeded": {"api": "codebase_api.md"}, "failed": {"ghost": "path(s) not found: ./ghost"}}
@@ -138,5 +138,4 @@ Observed by running v4.7.1. Remove each line when it is settled.
    written, but the module is reported as failed.
 3. An unknown key is only reported when its module is assembled, as a runtime failure, although it is known from the
    config.
-4. The command exits with code 0 even when modules failed.
-5. `--clip` is refused only after the files have been written.
+4. `--clip` is refused only after the files have been written.

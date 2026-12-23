@@ -119,6 +119,21 @@ class TestOptionsWithConfig(unittest.TestCase):
             "--description", "Mine", config={**self.config, "description": "Theirs"}))
         self.assertNotIn("return 1", self.assemble("--compress"))
 
+    def test_a_module_that_fails_gives_the_exit_code_1(self):
+        """A script or a nightly task only reads the exit code: it was 0 even
+        when every module had failed (AUD-029)."""
+        good, bad = {"paths": ["src"]}, {"paths": ["gone"]}
+        for modules, expected, count in (
+            ({"a": good, "b": good}, 0, "2/2"), ({"a": good, "b": bad}, 1, "1/2"), ({"b": bad}, 1, "0/1"),
+        ):
+            with self.subTest(modules=modules):
+                code, message = self.run_cli("--config", "c.json", config={
+                    "extensions": [".py"], "output": "m.md", "modules": modules})
+                self.assertEqual(code, expected)
+                self.assertIn(f"{count} module(s) assembled", message)
+                self.assertEqual(Path("m_a.md").exists(), "a" in modules)
+                Path("m_a.md").unlink(missing_ok=True)
+
     def test_a_modules_config_refuses_them_all(self):
         config = {"extensions": [".py"], "output": "m.md", "modules": {"a": {"paths": ["src"]}}}
         for args in (
