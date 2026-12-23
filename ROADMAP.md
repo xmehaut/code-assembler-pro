@@ -172,7 +172,7 @@ a self-referential metadata match and four false truncation warnings. Both only
 appear when the analysed codebase documents code-assembler's own markers — which
 no synthetic fixture had thought to do.
 
-The round trip on `src/` and `tests/` is now automatic: CI runs it on every pull
+The round trip on the code and documents is now automatic: CI runs it on every pull
 request and every push to `main`, on Linux, Windows and macOS, and fails if a
 single byte differs
 (`.github/scripts/check_roundtrip.py`). `--verify` (1.2) will replace that script

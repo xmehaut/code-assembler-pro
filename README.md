@@ -103,7 +103,8 @@ An unmodified file comes back with the same bytes: line endings (LF, CRLF, CR), 
 
 - **Truncated or compressed files** (`--compress`, or larger than the size limit): the snapshot only holds part of them.
 - **Mixed line endings:** the most frequent one is used throughout. Both the assembly and `--rebuild` say so.
-- **Markdown files that look like a snapshot:** a heading with a path in backticks followed by a code block, or a `README context` heading, is taken for the start of another file. The file may be cut there or left out, **not always with a message**.
+
+`--rebuild` lists the files whose content is not the original one. Check that you, or your LLM, did edit each of them. If the file itself can't be told from an example quoting it in another file, because both the file and its fences were edited, it isn't written, and a message says so.
 
 A file that isn't UTF-8 also comes back intact if unmodified. It is read in the encoding it declares (`# -*- coding: … -*-`, `<?xml encoding="…"?>`), or else in a guessed one, and then some characters may be wrong in the snapshot. In a UTF-8 file with a few invalid bytes, those are shown as `�`. If its bytes couldn't be restored, a file is left out. The *Stats* section of the snapshot names all of these files, and the ones left out for another reason, such as their size.
 

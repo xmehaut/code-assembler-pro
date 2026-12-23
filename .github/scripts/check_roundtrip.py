@@ -1,7 +1,8 @@
 """
-Release gate: assemble this repository's own src/ and tests/, rebuild the
-snapshot elsewhere, and compare the two trees byte for byte. Then the same
-with files written here in every line ending and a few encodings, so that
+Release gate: assemble this repository's own code and documents, rebuild the
+snapshot elsewhere, and compare the two trees byte for byte. The documents
+describe snapshots, and quote their markers and headers. Then the same with
+files written here in every line ending and a few encodings, so that
 the result doesn't depend on what Git did to line endings at checkout.
 
     python .github/scripts/check_roundtrip.py
@@ -18,8 +19,8 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-TREES = ("src", "tests")
-EXTENSIONS = (".py", ".j2")
+TREES = ("src", "tests", "docs", "changelog.d")
+EXTENSIONS = (".py", ".j2", ".md")
 
 
 # Written as is, on every system
@@ -35,9 +36,10 @@ FORMATS = {
 def files_of(root: Path) -> dict:
     """{relative path: bytes}, listed without code-assembler's own rules, so
     that a file it leaves out by mistake shows up as missing."""
+    paths = [*root.glob("*.md"), *(p for tree in TREES for p in (root / tree).rglob("*"))]
     return {
         path.relative_to(root).as_posix(): path.read_bytes()
-        for tree in TREES for path in (root / tree).rglob("*")
+        for path in paths
         if path.is_file() and path.suffix in EXTENSIONS and "__pycache__" not in path.parts
     }
 
@@ -53,11 +55,12 @@ def code_assembler(cwd: Path, *args: str) -> None:
 
 
 def check(title: str, source: Path, work: Path) -> int:
-    """Round trip of source/src and source/tests. Returns the number of problems."""
+    """Round trip of the files of `source`. Returns the number of problems."""
     work.mkdir()
     config, snapshot, rebuilt = (work / n for n in ("config.json", "snapshot.md", "rebuilt"))
     config.write_text(json.dumps({
-        "paths": [tree for tree in TREES if (source / tree).is_dir()],
+        "paths": [*(tree for tree in TREES if (source / tree).is_dir()),
+                  *sorted(path.name for path in source.glob("*.md"))],
         "extensions": list(EXTENSIONS), "output": str(snapshot),
         "truncate_large_files": False, "include_readmes": False,
     }), encoding="utf-8")

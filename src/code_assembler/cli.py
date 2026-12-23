@@ -152,6 +152,14 @@ def main() -> None:
                 print(f"\n{EMOJI['warning']} Rebuild completed with {len(errors)} warning(s):")
                 for err in errors:
                     print(f"   - {err}")
+            if rebuilder.differing:
+                shown = rebuilder.differing[:20]
+                print(f"\n{len(rebuilder.differing)} file(s) differ from the ones assembled "
+                      "(modified since, truncated or compressed):")
+                for path in shown:
+                    print(f"   - {path}")
+                if len(shown) < len(rebuilder.differing):
+                    print(f"   ... and {len(rebuilder.differing) - len(shown)} more")
             if not args.dry_run:
                 print(f"\n{EMOJI['success']} {count} file(s) reconstructed in: {args.output_dir}")
             return

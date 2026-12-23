@@ -7,18 +7,15 @@ updates by identifying which files have been modified, added, or deleted
 since the last assembly.
 """
 
-import json
 import os
-import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, Iterator, Optional, Set, Tuple
 
+from .snapshot import find_metadata, has_metadata_marker
 from .utils import file_sha256, warn
-
-_METADATA_RE = re.compile(r'<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->', re.DOTALL)
 
 
 @dataclass
@@ -46,12 +43,15 @@ def read_manifest(md_file: str) -> Optional[SnapshotManifest]:
         with open(md_file, 'r', encoding='utf-8') as f:
             content = f.read()
 
-        match = _METADATA_RE.search(content)
-        if not match:
-            # Old snapshot without metadata — caller treats all files as new
+        found = find_metadata(content)
+        if found is None:
+            # No marker at all is an old snapshot without metadata — either
+            # way, the caller treats all files as new
+            if has_metadata_marker(content):
+                warn(f"Snapshot metadata is corrupted (invalid JSON): {md_file}")
             return None
 
-        data = json.loads(match.group(1))
+        _, data = found
         manifest = SnapshotManifest()
 
         for path, date_str in data.get('files', {}).items():
@@ -78,11 +78,9 @@ def read_manifest(md_file: str) -> Optional[SnapshotManifest]:
         pass  # Safe: caller checks existence before calling in most paths
     except PermissionError as exc:
         # FIX: was bare `except Exception: pass` — real errors now surface
-        print(f"  [!] Cannot read snapshot (permission denied): {exc}")
-    except json.JSONDecodeError as exc:
-        print(f"  [!] Snapshot metadata is corrupted (invalid JSON): {exc}")
+        warn(f"Cannot read snapshot (permission denied): {exc}")
     except Exception as exc:
-        print(f"  [!] Unexpected error reading snapshot metadata: {exc}")
+        warn(f"Unexpected error reading snapshot metadata: {exc}")
 
     return None
 
@@ -144,7 +142,7 @@ def compute_delta(md_file: str, current_files: Set[str]) -> Delta:
 
     # No metadata → treat everything as new (backwards compat with old snapshots)
     if manifest is None or not manifest.paths:
-        return Delta(set(current_files), set(current_files), set())
+        return Delta(set(), set(current_files), set())
 
     if manifest.hashes is None:
         if manifest.generated_at is None:

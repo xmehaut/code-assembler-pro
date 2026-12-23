@@ -5,12 +5,12 @@ This module reconstructs a project's directory structure and file contents
 from a generated Markdown snapshot, using the embedded JSON metadata.
 """
 
-import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .file_io import encode_source, has_lost_invalid_bytes, is_guess
+from .snapshot import FoundContent, SnapshotReader, find_metadata
 from .utils import bytes_sha256
 
 # Matches only the exact, static last line core.py appends when it
@@ -34,46 +34,57 @@ class CodebaseRebuilder:
         self.dry_run = dry_run
         self.metadata: Dict = {}
         self.md_content: str = ""
+        self._metadata_start = 0
+        # Files written with another content than the one assembled, according
+        # to their hash. Not an error: it is what an edit does. But if the
+        # user didn't edit one of them, something went wrong.
+        self.differing: List[str] = []
 
     def _extract_metadata(self) -> bool:
         """
         Extract the hidden JSON metadata from the Markdown file.
 
-        Takes the LAST regex match in the document, not the first.
-        `core.py`'s assemble() always appends `metadata_block` after all
-        file content (`frontmatter + header + full_content +
-        metadata_block`), so the real block is structurally guaranteed
-        to be the last one — but it is not guaranteed to be the *only*
-        one. Any documentation file describing this very feature in
-        prose (a CHANGELOG entry, a README section) that writes out
-        `<!-- CODE_ASSEMBLER_METADATA ... -->` as a literal example is
-        enough to satisfy this pattern earlier in the file. Searching
-        for the first match instead of the last picks up that decoy,
-        captures whatever non-JSON text sits between it and the next
-        unrelated `-->` anywhere later in the document, fails to parse,
-        and reports "no metadata found" even though a perfectly valid
-        block exists at the real end of the file. Reproduced by running
-        code-assembler on its own source tree, where CHANGELOG.md
-        documents this exact mechanism.
+        A file of the snapshot may quote the marker of this block (a
+        CHANGELOG, this tool's own docs): see `find_metadata`, shared with
+        `--since`, for how the real one is told from a mention.
         """
         if not self.md_path.exists():
             return False
 
         self.md_content = self.md_path.read_text(encoding='utf-8')
-        pattern = re.compile(r'<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->', re.DOTALL)
-        matches = list(pattern.finditer(self.md_content))
-
-        if not matches:
+        found = find_metadata(self.md_content)
+        if found is None:
             return False
+        self._metadata_start, self.metadata = found
+        return True
 
-        try:
-            self.metadata = json.loads(matches[-1].group(1))
-            return True
-        except json.JSONDecodeError:
-            return False
+    def _read_contents(self) -> Dict[str, FoundContent]:
+        """The content of every file listed in the metadata."""
+        paths = list(self.metadata["files"])
+        formats = self.metadata.get("formats")
+        hashes = self.metadata.get("hashes")
+        if not isinstance(formats, dict) or not isinstance(hashes, dict):
+            # Made by 4.7 or earlier: the fence around a file is always
+            # three backticks, and can't be told from those in its content
+            contents = {}
+            for path in paths:
+                text = self._extract_file_content(path)
+                contents[path] = FoundContent(text, "Content not found" if text is None else None)
+            return contents
+
+        def is_original(path: str, content: str) -> bool:
+            try:
+                return bytes_sha256(encode_source(content, formats.get(path, {}))) == hashes[path]
+            except Exception:  # invalid format or character: reported when writing
+                return False
+
+        document = self.md_content[:self._metadata_start]
+        return SnapshotReader(document, is_original).read(paths)
 
     def _find_real_file_headers(self) -> List[Tuple[str, int, int]]:
         """
+        For snapshots made by 4.7 or earlier; see snapshot.py for the others.
+
         Scan the whole document once for genuine file-header blocks:
         a '#+ `path`' line immediately followed (at most one blank line
         between) by an opening code fence.
@@ -178,8 +189,9 @@ class CodebaseRebuilder:
         last_closing = closing_candidates[-1]
         return search_zone[:last_closing.start()]
 
+    @staticmethod
     def _format_warnings(
-            self, rel_path: str, content: str, data: bytes, file_format: Dict[str, Any]) -> List[str]:
+            rel_path: str, content: str, file_format: Dict[str, Any], intact: bool) -> List[str]:
         """What may be wrong in a file written with `file_format`."""
         warnings = []
         if file_format.get("eol") == "mixed":
@@ -190,8 +202,7 @@ class CodebaseRebuilder:
             warnings.append(
                 f"Warning: {rel_path} had invalid UTF-8 bytes, shown as \ufffd. Some were added "
                 "or removed since, so it was written as it is, without the original bytes.")
-        if (is_guess(content, file_format)
-                and self.metadata.get("hashes", {}).get(rel_path) != bytes_sha256(data)):
+        if not intact and is_guess(content, file_format):
             # Unmodified, the bytes are right even if the guess is wrong;
             # but a character added since was encoded with it. Same thing
             # if the encoding declared by the file was changed.
@@ -211,21 +222,23 @@ class CodebaseRebuilder:
         if not self._extract_metadata():
             return 0, ["No valid metadata found in the Markdown file. Rebuild impossible."]
 
-        files_to_rebuild = self.metadata.get("files", {})
+        contents = self._read_contents()
         # Absent from a 4.7 snapshot, which didn't record formats: its files
         # are written as 4.7 did, with the system's line endings.
         formats = self.metadata.get("formats")
         created_count = 0
         errors = []
+        self.differing = []
 
         if not self.dry_run:
             self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        for rel_path in files_to_rebuild:
-            content = self._extract_file_content(rel_path)
-
+        for rel_path, found in contents.items():
+            content = found.text
             if content is None:
-                errors.append(f"Content not found for: {rel_path}")
+                errors.append(f"{found.problem} for: {rel_path}"
+                              if found.problem == "Content not found"
+                              else f"Not written: {rel_path}. {found.problem}.")
                 continue
 
             # Security: Prevent path traversal
@@ -250,12 +263,17 @@ class CodebaseRebuilder:
                     data = encode_source(content, file_format)
                     target_path.parent.mkdir(parents=True, exist_ok=True)
                     target_path.write_bytes(data)
-                    errors.extend(self._format_warnings(rel_path, content, data, file_format))
+                    errors.extend(
+                        self._format_warnings(rel_path, content, file_format, found.intact))
+                    if found.problem:
+                        errors.append(f"Warning: {rel_path}: {found.problem}.")
+                    if not found.intact:
+                        self.differing.append(rel_path)
 
                 # Check for truncation warning — anchored suffix match,
                 # see _TRUNCATION_SUFFIX_RE for why a bare substring
                 # search is unsafe.
-                if _TRUNCATION_SUFFIX_RE.search(content):
+                if not found.intact and _TRUNCATION_SUFFIX_RE.search(content):
                     errors.append(f"Warning: {rel_path} was truncated in the source MD.")
 
                 created_count += 1

@@ -64,6 +64,12 @@ literally describe these markers), and a directory's README content
 injected between two files. Manual regex parsing risks reconstructing the
 project incorrectly on any of these.
 
+If you give back an edited snapshot, keep its structure, so that
+`--rebuild` can tell each file from what it quotes: every file with its
+heading and its closing fence, and the metadata block at the end. The fence
+around a file must stay longer than any fence in it. If you add a code
+block to a file surrounded by three backticks, use four around the file.
+
 ## Describing what a file contains
 
 Two optional fields, useful when you're the one generating a snapshot
@@ -199,16 +205,22 @@ as an em-dash was enough to crash the whole batch. Fixed by passing
 splices generated text into a document via `re.sub`, use the same pattern —
 don't reintroduce a bare string replacement.
 
-**Self-referential documents: use the *last* match, never the first, for
-anything that's supposed to be unique.** Two real bugs, both found only by
-running this tool on its own source tree (where the documentation
-naturally describes the tool's own markers in prose):
-- `_extract_metadata` (rebuilder.py) used to take `re.search()`'s first
-  match. `core.py` always appends the real metadata block after all file
-  content, so it's structurally guaranteed to be the *last* match, not
-  necessarily the only one — any file whose prose describes this feature
-  (a CHANGELOG entry reading `` "...`<!-- CODE_ASSEMBLER_METADATA ... -->`"... ``)
-  creates an earlier, non-JSON decoy.
+**Self-referential documents: the content of a file can hold any marker of
+a snapshot.** Real bugs, most of them found only by running this tool on
+its own source tree (where the documentation naturally describes the
+tool's own markers in prose):
+- The metadata block used to be the first match of a regex, then the last
+  one. Neither is right: a file documenting the marker
+  (`` "...`<!-- CODE_ASSEMBLER_METADATA -->`"... ``) starts a match that runs
+  until the real block and swallows it, and an LLM may mention the marker
+  after the real block. `find_metadata` (snapshot.py), shared by
+  `--rebuild` and `--since`, tries the markers from the end and reads the
+  JSON itself.
+- A file quoting another one's header and code used to be cut there, or its
+  example used to replace the real file. The structure of a snapshot is
+  written and read in snapshot.py only: a fence longer than any in the
+  content, a reading in order, and the hashes to decide. Snapshots made by
+  4.7 have neither, and still go through the regexes of rebuilder.py.
 - The truncation-warning check used to do a bare `"[TRUNCATED]" in content`
   substring search. `core.py`, `rebuilder.py`, and the test suite all
   legitimately contain that string without ever being truncated. Now
@@ -216,9 +228,10 @@ naturally describes the tool's own markers in prose):
   suffix.
 If you add another "does this special marker appear" check, ask whether the
 codebase being analyzed could itself be this one (or could describe this
-tool) — if so, anchor on structure (last match, suffix, whatever the real
-marker's actual invariant is), not a bare substring search anywhere in the
-document.
+tool) — if so, anchor on structure (the fence, the hash, a suffix, whatever
+the real marker's actual invariant is), not on a bare search anywhere in
+the document. `test_random_documents_come_back_identical` is the test to
+extend with the new marker.
 
 **Tree-sitter is an optional dependency, never mandatory.**
 Compression (`--compress`) relies on stdlib `ast` for Python (always

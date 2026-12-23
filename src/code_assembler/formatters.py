@@ -15,6 +15,7 @@ from jinja2 import Environment, FileSystemLoader
 
 from .config import FileEntry, CodebaseStats, AssemblerConfig
 from .constants import LANGUAGE_MAP, EMOJI, __version__, REPO_URL
+from .snapshot import fence_for
 from .utils import slugify_path, format_file_size, format_number, file_sha256
 
 
@@ -97,6 +98,7 @@ class MarkdownFormatter:
             "size": format_file_size(size_bytes),
             "lines": format_number(line_count),
             "lang": lang,
+            "fence": fence_for(content),
             "content": content
         }
         return self.render("components/file_block.md.j2", data)
