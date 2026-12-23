@@ -5,12 +5,14 @@ This module reconstructs a project's directory structure and file contents
 from a generated Markdown snapshot, using the embedded JSON metadata.
 """
 
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .file_io import encode_source, has_lost_invalid_bytes, is_guess
-from .snapshot import FoundContent, SnapshotReader, find_metadata
+from .paths import reason_to_refuse, without_common_climb
+from .snapshot import FoundContent, SnapshotReader, find_metadata, frontmatter_int
 from .utils import bytes_sha256
 
 # Matches only the exact, static last line core.py appends when it
@@ -39,6 +41,10 @@ class CodebaseRebuilder:
         # to their hash. Not an error: it is what an edit does. But if the
         # user didn't edit one of them, something went wrong.
         self.differing: List[str] = []
+        # Number of files of the snapshot that were not written, None if the
+        # snapshot could not be read
+        self.missing: Optional[int] = None
+        self._written: Dict[Tuple[int, int], str] = {}
 
     def _extract_metadata(self) -> bool:
         """
@@ -212,6 +218,33 @@ class CodebaseRebuilder:
                 "characters.")
         return warnings
 
+    def _reason_not_to_write(self, path: str) -> Optional[str]:
+        """See `reason_to_refuse`. The system has the last word: a link in the
+        output directory may lead out of it."""
+        reason = reason_to_refuse(path)
+        if reason is None:
+            target = (self.output_dir / path).resolve()
+            if not target.is_relative_to(self.output_dir.resolve()):
+                reason = "it leads out of the output directory"
+        return reason
+
+    def _write(self, rel_path: str, target: Path, data: bytes) -> None:
+        """
+        Two files of the snapshot can be a single one here: their names differ
+        by case only and this system ignores it, or there is a link in the
+        output directory. The second must not replace the first.
+        """
+        if target.exists():
+            stat = target.stat()
+            other = self._written.get((stat.st_dev, stat.st_ino))
+            # 0 for every file on some network drives (Windows)
+            if other and stat.st_ino != 0 and target.read_bytes() != data:
+                raise FileExistsError(f"it is the same file as {other} here, with another content")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        stat = target.stat()
+        self._written[stat.st_dev, stat.st_ino] = rel_path
+
     def rebuild(self) -> Tuple[int, List[str]]:
         """
         Execute the reconstruction process.
@@ -219,6 +252,7 @@ class CodebaseRebuilder:
         Returns:
             Tuple[int, List[str]]: (number of files created, list of errors)
         """
+        self.missing = None
         if not self._extract_metadata():
             return 0, ["No valid metadata found in the Markdown file. Rebuild impossible."]
 
@@ -226,9 +260,13 @@ class CodebaseRebuilder:
         # Absent from a 4.7 snapshot, which didn't record formats: its files
         # are written as 4.7 did, with the system's line endings.
         formats = self.metadata.get("formats")
+        # A snapshot made by 4.7 or earlier may come from anywhere: its paths
+        # are taken as they are.
+        targets = without_common_climb(contents) if formats is not None else {}
         created_count = 0
         errors = []
         self.differing = []
+        self._written = {}
 
         if not self.dry_run:
             self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -241,28 +279,29 @@ class CodebaseRebuilder:
                               else f"Not written: {rel_path}. {found.problem}.")
                 continue
 
-            # Security: Prevent path traversal
-            if ".." in rel_path or rel_path.startswith("/") or rel_path.startswith("\\"):
-                errors.append(f"Security skip (invalid path): {rel_path}")
-                continue
-
-            target_path = self.output_dir / rel_path
-
-            if self.dry_run:
-                print(f"[DRY-RUN] Would create: {target_path}")
-                created_count += 1
-                continue
+            target = targets.get(rel_path, rel_path)
+            target_path = self.output_dir / target
 
             try:
+                # Security: Prevent path traversal
+                reason = self._reason_not_to_write(target)
+                if reason:
+                    errors.append(f"Security skip (invalid path): {rel_path}: {reason}.")
+                    continue
+
+                if self.dry_run:
+                    print(f"[DRY-RUN] Would create: {target_path}")
+                    created_count += 1
+                    continue
+
                 file_format = (formats or {}).get(rel_path, {})
                 if formats is None:
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    target_path.write_text(content, encoding='utf-8')
+                    self._write(
+                        rel_path, target_path, content.replace("\n", os.linesep).encode("utf-8"))
                 else:
                     # Before creating anything: this is what may fail
                     data = encode_source(content, file_format)
-                    target_path.parent.mkdir(parents=True, exist_ok=True)
-                    target_path.write_bytes(data)
+                    self._write(rel_path, target_path, data)
                     errors.extend(
                         self._format_warnings(rel_path, content, file_format, found.intact))
                     if found.problem:
@@ -284,4 +323,14 @@ class CodebaseRebuilder:
             except Exception as e:
                 errors.append(f"Failed to write {rel_path}: {str(e)}")
 
+        # A file missing from the metadata can't be named, but it can be missed
+        announced = frontmatter_int(self.md_content, "files") or 0
+        if announced > len(contents):
+            errors.append(
+                f"The snapshot says that it holds {announced} file(s), but its metadata lists "
+                f"only {len(contents)}"
+                # 4.7 also counted a file twice if two of the paths led to it
+                + (": some are missing." if formats is not None else
+                   ": some are missing, or were assembled twice."))
+        self.missing = max(announced, len(contents)) - created_count
         return created_count, errors

@@ -12,8 +12,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Dict, Iterator, Optional, Set, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
+from .paths import path_on_drive, plain_path, without_common_climb
 from .snapshot import find_metadata, has_metadata_marker
 from .utils import file_sha256, warn
 
@@ -188,8 +189,10 @@ def _locate_snapshot(
     Find the directory the snapshot's keys are relative to.
 
     All the keys are relative to one directory, the working directory of
-    the run that wrote them (`generate_metadata_block`), but the snapshot
-    doesn't record which one.
+    the run that wrote them (`paths.file_key`), but the snapshot doesn't
+    record which one. Except for the files on another drive (Windows): their
+    key says where they are, so they tell nothing about that directory, and
+    are left out of the search.
 
     - The current directory is retained as soon as one of the snapshot's
       files exists there. It is where `--since` is meant to be run from,
@@ -204,20 +207,22 @@ def _locate_snapshot(
     the delta says so itself (`note`), since an LLM reading it doesn't see
     stderr.
     """
-    def locate(root: str, keys: Dict[str, str]) -> Tuple[Dict[str, str], int]:
-        files = {_absolute(os.path.join(root, path)): key for path, key in keys.items()}
+    def locate(root: str, paths: Dict[str, str]) -> Tuple[Dict[str, str], int]:
+        files = {_absolute(os.path.join(root, path)): key for key, path in paths.items()}
         return files, sum(map(os.path.isfile, files))
 
+    on_drives = {_absolute(path): key for key in snapshot if (path := path_on_drive(key))}
+    snapshot = snapshot - set(on_drives.values())
     total = len(snapshot)
     cwd = os.getcwd()
     cwd_files, cwd_count = locate(cwd, {key: key for key in snapshot})
     if cwd_count == total:
-        return _LocatedSnapshot(cwd, cwd_files)
+        return _LocatedSnapshot(cwd, cwd_files | on_drives)
 
     best_root, best_files, best_count, tied = "", {}, 0, False
-    keys = _without_common_climb(snapshot)
-    for root in _roots_above(current_files):
-        files, count = locate(root, keys)
+    paths = without_common_climb(snapshot)
+    for root in _roots_above({f for f in current_files if _absolute(f) not in on_drives}):
+        files, count = locate(root, paths)
         if count > best_count:
             best_root, best_files, best_count, tied = root, files, count, False
         elif count == best_count:
@@ -232,14 +237,14 @@ def _locate_snapshot(
             "the delta may be wrong, and a changed file may be missing: run "
             "--since from there."
         )
-        return _LocatedSnapshot(cwd, cwd_files, note=(
+        return _LocatedSnapshot(cwd, cwd_files | on_drives, note=(
             f"Only {cwd_count} of the {total} files listed in the snapshot {exist} "
             f"where this delta was made from; another directory holds {best_count}. "
             "If the snapshot was made there, the lists below may be wrong, and "
             "a changed file may be missing."
         ))
     if cwd_count:
-        return _LocatedSnapshot(cwd, cwd_files)
+        return _LocatedSnapshot(cwd, cwd_files | on_drives)
 
     if best_count and not tied:
         warn(
@@ -248,7 +253,7 @@ def _locate_snapshot(
             f"{best_root}, which was used instead. If the snapshot was not made "
             "there, moved or copied files may be missing from the delta."
         )
-        return _LocatedSnapshot(best_root, best_files)
+        return _LocatedSnapshot(best_root, best_files | on_drives)
 
     warn(
         f"--since: can't tell which directory the paths in {md_file} are "
@@ -263,22 +268,21 @@ def _locate_snapshot(
 
 def _roots_above(files: Set[str]) -> Iterator[str]:
     """The common root of the files and its parents, as given and with
-    links resolved, each directory once."""
-    if not files:
-        return
-    try:
-        common_root = os.path.commonpath(list(files))
-    except ValueError:  # files on several drives (Windows)
-        return
-    if not os.path.isdir(common_root):  # a single file
-        common_root = os.path.dirname(common_root)
+    links resolved, each directory once. On Windows, for each drive."""
+    drives: Dict[str, List[str]] = {}
+    for path in files:
+        drives.setdefault(Path(path).drive.lower(), []).append(path)
     seen = set()
-    for start in (common_root, os.path.realpath(common_root)):
-        for root in (start, *map(str, Path(start).parents)):
-            real = _absolute(os.path.realpath(root))
-            if real not in seen:
-                seen.add(real)
-                yield root
+    for paths in drives.values():
+        common_root = os.path.commonpath(paths)
+        if not os.path.isdir(common_root):  # a single file
+            common_root = os.path.dirname(common_root)
+        for start in (common_root, os.path.realpath(common_root)):
+            for root in (start, *map(str, Path(start).parents)):
+                real = _absolute(os.path.realpath(root))
+                if real not in seen:
+                    seen.add(real)
+                    yield root
 
 
 def _pair_files(current_files: Set[str], located: _LocatedSnapshot) -> Dict[str, str]:
@@ -316,12 +320,14 @@ def _path_in_snapshot(located: _LocatedSnapshot) -> Callable[[str], str]:
     delta.
 
     The tree is the snapshot's directory, plus the one holding the files
-    outside of it (keys in `../`), if any.
+    outside of it (keys in `../`), if any, and one per other drive.
     """
     root = Path(_absolute(located.root))
-    beyond = [os.path.dirname(path) for path in located.files
-              if not Path(path).is_relative_to(root)]
-    trees = [root] + ([Path(os.path.commonpath(beyond))] if beyond else [])
+    beyond: Dict[str, List[str]] = {}
+    for path in located.files:
+        if not Path(path).is_relative_to(root):
+            beyond.setdefault(Path(path).drive, []).append(os.path.dirname(path))
+    trees = [root, *(Path(os.path.commonpath(paths)) for paths in beyond.values())]
 
     @lru_cache(maxsize=None)
     def real(directory: Path) -> Path:
@@ -339,25 +345,10 @@ def _path_in_snapshot(located: _LocatedSnapshot) -> Callable[[str], str]:
     return in_snapshot
 
 
-def _without_common_climb(snapshot: Set[str]) -> Dict[str, str]:
-    """
-    {path: key}, where path is the key without its leading `../`s if every
-    key has the same number of them, and the key itself otherwise.
-
-    A snapshot made from a directory that doesn't hold the files (absolute
-    paths in a config, for instance) only has keys like `../../proj/a.py`.
-    That directory is not above the files, so it can't be found; but the
-    one the keys climb to is, and `proj/a.py` is relative to it.
-    """
-    climbs = {key.split('/').count('..') for key in snapshot}  # always leading
-    climb = climbs.pop() if len(climbs) == 1 else 0
-    return {'/'.join(key.split('/')[climb:]): key for key in snapshot}
-
-
 def _absolute(path: str) -> str:
     """Absolute path in a form that can be compared: on Windows, the same
-    file may come with another case or other separators."""
-    return os.path.normcase(os.path.abspath(path))
+    file may come with another case, other separators or a long path."""
+    return os.path.normcase(plain_path(os.path.abspath(path)))
 
 
 def _has_changed(abs_path: str, snapshot_key: str, manifest: SnapshotManifest) -> bool:

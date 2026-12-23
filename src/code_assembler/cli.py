@@ -162,6 +162,11 @@ def main() -> None:
                     print(f"   ... and {len(rebuilder.differing) - len(shown)} more")
             if not args.dry_run:
                 print(f"\n{EMOJI['success']} {count} file(s) reconstructed in: {args.output_dir}")
+            if rebuilder.missing:
+                print(f"{EMOJI['error']} {rebuilder.missing} file(s) of the snapshot are missing: "
+                      "see the messages above.")
+            if rebuilder.missing != 0:
+                sys.exit(1)
             return
 
         if args.config:

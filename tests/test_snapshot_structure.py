@@ -211,8 +211,7 @@ class TestEditedSnapshots(SnapshotTestCase):
                 snapshot = self._assemble(
                     {"README.md": GUIDE, "src/app.py": APP}, extensions=extensions)
                 start = snapshot.index(f"```python\n{APP}")
-                own_path = os.path.join("p", "src", "app.py")
-                start = snapshot.rindex(f"#### `{own_path}`", 0, start)
+                start = snapshot.rindex("#### `p/src/app.py`", 0, start)
                 end = snapshot.index("```\n", snapshot.index(APP)) + 4
                 # Twice in the first case: a README is a context and a file
                 rebuilt, messages, _ = self._rebuild(

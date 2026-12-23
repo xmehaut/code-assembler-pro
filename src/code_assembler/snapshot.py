@@ -33,6 +33,7 @@ _HEADER_RE = re.compile(r"^#+ `([^`\n]+)`[ \t]*\n(?:[ \t]*\n)?(`{3,})[^`\n]*\n",
 _README_CONTEXT_RE = re.compile(r"^#+[ \t]+README context[ \t]*$", re.MULTILINE | re.IGNORECASE)
 _DIRECTORY_RE = re.compile(r"#+ `[^`\n]+/`[ \t]*$", re.MULTILINE)
 _RULE_RE = re.compile(r"^---[ \t]*$", re.MULTILINE)
+_FRONTMATTER_RE = re.compile(r"\s*---\n.*?\n---$", re.DOTALL | re.MULTILINE)
 
 
 def fence_for(content: str) -> str:
@@ -42,6 +43,17 @@ def fence_for(content: str) -> str:
     """
     longest = max((len(run) for run in _FENCE_IN_CONTENT_RE.findall(content)), default=0)
     return "`" * max(3, longest + 1)
+
+
+def frontmatter_int(text: str, field: str) -> Optional[int]:
+    """
+    A number of the frontmatter ("files: 12"), or None. A regex is enough for
+    a block this tool wrote itself, and PyYAML is not a dependency.
+    """
+    frontmatter = _FRONTMATTER_RE.match(text)
+    match = frontmatter and re.search(
+        rf"^{re.escape(field)}: (\d+)$", frontmatter.group(), re.MULTILINE)
+    return int(match.group(1)) if match else None
 
 
 def has_metadata_marker(text: str) -> bool:

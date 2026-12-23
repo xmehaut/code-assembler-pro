@@ -20,6 +20,8 @@ from .file_io import (
     read_source_head,
 )
 from .formatters import MarkdownFormatter
+from .paths import file_key, path_from_here
+from .snapshot import frontmatter_int
 from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256, bytes_sha256, warn
 
 
@@ -29,15 +31,6 @@ def _display_path(file_path: str) -> str:
         return os.path.relpath(file_path)
     except ValueError:  # other drive (Windows)
         return file_path
-
-
-def _shared_path(file_path: str) -> str:
-    """Path for the snapshot itself, which must not depend on the machine:
-    never absolute."""
-    try:
-        return os.path.relpath(file_path).replace('\\', '/')
-    except ValueError:  # other drive (Windows)
-        return Path(file_path).name
 
 
 class CodebaseAssembler:
@@ -59,6 +52,7 @@ class CodebaseAssembler:
         self.toc_entries: List[FileEntry] = []
         self.content_buffer: List[str] = []
         self.formatter = MarkdownFormatter()
+        self._seen: Set[str] = set()
 
         # Compression (v4.5) — initialised once so parsers load a single time
         self.compressor = None
@@ -66,10 +60,22 @@ class CodebaseAssembler:
             from .compressor import CodeCompressor
             self.compressor = CodeCompressor(config.extensions)
 
+    def _is_new(self, path: str) -> bool:
+        """
+        Whether a file or directory is met for the first time: with `. src`,
+        src/ is met twice. A file has one place in a snapshot. Given twice, an
+        LLM may edit one copy only, and `--rebuild` can't tell which is right.
+        """
+        key = os.path.normcase(file_key(path))
+        if key in self._seen:
+            return False
+        self._seen.add(key)
+        return True
+
     def _collect_all_files(self) -> Set[str]:
         """Collect all candidate files without processing them."""
         result: Set[str] = set()
-        for path in self.config.paths:
+        for path in map(path_from_here, self.config.paths):
             if not os.path.exists(path):
                 continue
             if os.path.isfile(path):
@@ -112,6 +118,9 @@ class CodebaseAssembler:
         """
         if self.since_filter is not None and os.path.abspath(file_path) not in self.since_filter:
             return False
+        if not self._is_new(file_path):
+            return False
+        key = file_key(file_path)
 
         try:
             # The hash must be the one of the content that goes in the
@@ -140,8 +149,7 @@ class CodebaseAssembler:
                     if self.config.show_progress:
                         print(f"  {EMOJI['warning']}  Truncated (too large): {Path(file_path).name}")
                 else:
-                    self.stats.skip_file(
-                        _shared_path(file_path), f"too large: {size_mb:.1f}MB")
+                    self.stats.skip_file(key, f"too large: {size_mb:.1f}MB")
                     return False
             else:
                 data = Path(file_path).read_bytes()
@@ -153,13 +161,12 @@ class CodebaseAssembler:
 
         except UnrestorableSourceError as e:
             warn(f"{_display_path(file_path)}: left out of the snapshot: {e}.")
-            self.stats.skip_file(_shared_path(file_path), str(e))
+            self.stats.skip_file(key, str(e))
             return False
         except OSError as e:
             # str(e) holds the path as the system knows it: for stderr only
             warn(f"{_display_path(file_path)}: left out of the snapshot: {e}.")
-            self.stats.skip_file(
-                _shared_path(file_path), f"read error: {e.strerror or type(e).__name__}")
+            self.stats.skip_file(key, f"read error: {e.strerror or type(e).__name__}")
             return False
 
         # Compression injection — skipped for truncated files to avoid double-mangling
@@ -168,7 +175,7 @@ class CodebaseAssembler:
 
         line_count = count_lines(content)
         md_block = self.formatter.format_file_block(
-            file_path=file_path, content=content, depth=depth,
+            file_path=key, content=content, depth=depth,
             size_bytes=size_bytes, line_count=line_count
         )
 
@@ -176,7 +183,7 @@ class CodebaseAssembler:
         self.stats.add_file(get_file_extension(file_path), line_count, size_bytes)
         self.stats.update_largest_file(file_path, size_bytes)
         self.toc_entries.append(FileEntry(
-            path=file_path, type='file', depth=depth,
+            path=file_path, key=key, type='file', depth=depth,
             size_bytes=size_bytes, line_count=line_count, sha256=digest, format=file_format
         ))
 
@@ -195,7 +202,7 @@ class CodebaseAssembler:
         encoding = source.format.get("encoding", "utf-8")
         if doubt:
             warn(f"{_display_path(file_path)}: {doubt}.")
-            self.stats.doubt_file(_shared_path(file_path), doubt)
+            self.stats.doubt_file(file_key(file_path), doubt)
         elif not encoding.startswith("utf-8"):
             warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, as the file says.")
 
@@ -241,12 +248,12 @@ class CodebaseAssembler:
                     continue
                 if item.is_file() and self._matches_file(item):
                     self.process_file(str(item), depth)
-                elif item.is_dir() and self.config.recursive:
+                elif item.is_dir() and self.config.recursive and self._is_new(str(item)):
                     self.content_buffer.append(self.formatter.format_directory_header(str(item), depth))
                     self.toc_entries.append(FileEntry(path=str(item), type='dir', depth=depth))
                     self.process_directory(str(item), depth + 1)
         except PermissionError:
-            self.stats.skip_file(_shared_path(str(current_path)), "permission denied")
+            self.stats.skip_file(file_key(str(current_path)), "permission denied")
 
     def assemble(self) -> str:
         """Assemble the complete codebase into a single Markdown string."""
@@ -270,7 +277,7 @@ class CodebaseAssembler:
             compress_info = f" (compress={self.config.compress_level})" if self.config.compress else ""
             print(f"\n{EMOJI['rocket']} Starting assembly{compress_info}...\n")
 
-        for path in self.config.paths:
+        for path in map(path_from_here, self.config.paths):
             if not os.path.exists(path):
                 continue
             if os.path.isfile(path):
@@ -293,6 +300,8 @@ class CodebaseAssembler:
                 # metadata manifest and each file's own content header
                 # always kept the full, correct, distinguishing path.
                 if should_exclude(str(Path(path)), self.config.exclude_patterns):
+                    continue
+                if not self._is_new(path):
                     continue
                 self.content_buffer.append(self.formatter.format_directory_header(path, 0))
                 self.toc_entries.append(FileEntry(path=path, type='dir', depth=0))
@@ -371,21 +380,6 @@ def assemble_codebase(
         print(f"\n{EMOJI['floppy']} Saved: {output}\n")
 
     return content
-
-
-def _read_frontmatter_int(content: str, field: str) -> int:
-    """
-    Extract a plain integer field (e.g. "files: 12") from a document's own
-    already-written frontmatter. Used by `assemble_modules()`'s phase 2 to
-    recover phase 1's already-computed total_files/estimated_tokens without
-    re-walking the module's directory or needing a live CodebaseStats
-    object. A small regex on a known, self-produced format rather than a
-    full YAML parse — this project has no runtime dependency on PyYAML
-    (only its own test suite does), and adding one just for two integers
-    that were already computed once is unwarranted.
-    """
-    match = re.search(rf'^{re.escape(field)}: (\d+)$', content, re.MULTILINE)
-    return int(match.group(1)) if match else 0
 
 
 def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
@@ -471,8 +465,8 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
             )
 
             written = Path(output).read_text(encoding='utf-8')
-            total_files = _read_frontmatter_int(written, "files")
-            estimated_tokens = _read_frontmatter_int(written, "tokens_estimate")
+            total_files = frontmatter_int(written, "files") or 0
+            estimated_tokens = frontmatter_int(written, "tokens_estimate") or 0
 
             succeeded[name] = output
             batch_info[name] = {

@@ -106,6 +106,10 @@ An unmodified file comes back with the same bytes: line endings (LF, CRLF, CR), 
 
 `--rebuild` lists the files whose content is not the original one. Check that you, or your LLM, did edit each of them. If the file itself can't be told from an example quoting it in another file, because both the file and its fences were edited, it isn't written, and a message says so.
 
+Each file is written under `--output-dir`, at its path relative to the directory the snapshot was made from. If all the files were beside that directory (`../p/src`, or an absolute path given from elsewhere), the common `../` is dropped. If only some were (`src ../shared`), those are refused: assemble from a directory that holds them all. Files that were on another Windows drive go in `_drives/D/…`.
+
+**If a file of the snapshot is missing, `--rebuild` says which and exits with code 1.** The others are written.
+
 A file that isn't UTF-8 also comes back intact if unmodified. It is read in the encoding it declares (`# -*- coding: … -*-`, `<?xml encoding="…"?>`), or else in a guessed one, and then some characters may be wrong in the snapshot. In a UTF-8 file with a few invalid bytes, those are shown as `�`. If its bytes couldn't be restored, a file is left out. The *Stats* section of the snapshot names all of these files, and the ones left out for another reason, such as their size.
 
 ### 4. Compress a Dependency (The "Skeleton" Workflow)
@@ -153,7 +157,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |

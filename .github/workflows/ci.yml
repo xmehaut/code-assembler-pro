@@ -31,9 +31,9 @@ jobs:
       - name: Install from uv.lock
         run: uv sync --locked --extra dev --python ${{ matrix.python }}
 
-      # The temporary directory must be on the same drive as the checkout.
-      # On Windows runners it may not be, and code-assembler leaves out of
-      # its manifest any file on another drive than the working directory.
+      # The temporary directory is on the same drive as the checkout, which is
+      # not always the case by default on Windows runners. What happens to a
+      # file on another drive has its own test (TestAnotherDrive).
       - name: Tests
         run: uv run --no-sync pytest tests/ --junitxml="$REPORT"
         env:

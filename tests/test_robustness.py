@@ -155,15 +155,18 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
 
         mock_rebuilder = MagicMock()
         mock_rebuilder.rebuild.return_value = (1, ["Content not found for: src/lost.py"])
+        mock_rebuilder.missing = 1
 
         with patch("code_assembler.cli.parse_args", return_value=args):
             # FIX: CodebaseRebuilder is imported lazily inside main() so patch
             # the class in its source module, not in cli's namespace
             with patch("code_assembler.rebuilder.CodebaseRebuilder", return_value=mock_rebuilder):
                 with patch("sys.stdout", new=StringIO()) as fake_out:
-                    main()
+                    with self.assertRaises(SystemExit) as stop:
+                        main()
                     output = fake_out.getvalue()
 
+        self.assertEqual(stop.exception.code, 1)
         self.assertIn("lost.py", output, "Rebuild error was not printed to stdout")
 
     def test_rebuild_success_count_is_printed(self):
@@ -183,6 +186,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
 
         mock_rebuilder = MagicMock()
         mock_rebuilder.rebuild.return_value = (5, [])
+        mock_rebuilder.missing = 0
 
         with patch("code_assembler.cli.parse_args", return_value=args):
             with patch("code_assembler.rebuilder.CodebaseRebuilder", return_value=mock_rebuilder):

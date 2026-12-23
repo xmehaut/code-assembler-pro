@@ -269,15 +269,22 @@ rapport, copie d'assets), placez-la après la vérification `if self.dry_run`
 et assurez-vous qu'elle ne déclenche pas de création de répertoire ou de
 fichier. Couvert par `test_dry_run` dans `test_rebuild.py`.
 
-**Metadata paths are relative to the CWD, not the assembled root.**
-`generate_metadata_block()` records each file's path relative to
-`os.getcwd()` at assembly time, not to any common root of the paths being
-assembled. Running from a different directory than the analyzed tree
-produces manifest entries like `"../../../../AppData/Local/Temp/.../file.py"`
-— harmless (a full run and a later `--since` run against it still agree,
-since both compute paths the same way), but don't assume the manifest's
-keys are clean relative paths from the project root if you build something
-that reads it directly.
+**A file has one key, given by `file_key` (paths.py), and nothing else.**
+It is the path in its header, in the metadata block and in *Stats*. When
+each place computed its own, a project assembled from an absolute path
+could not be rebuilt, and a file on another Windows drive was in the
+document but not in the metadata, so `--rebuild` lost it without a word.
+Keys are relative to the current directory, not to a root of the paths
+being assembled: run from elsewhere, they start with `../`, and a file on
+another drive is `_drives/D/lib/a.py`. Don't take a key for a path to
+write to or to open: `without_common_climb` and `reason_to_refuse` are for
+`--rebuild`, `path_on_drive` for `--since`. Compare the components of a
+path, never its text: `app/[...slug]/page.tsx` holds `..`.
+
+**A file is assembled once, whatever the paths given.** With `. src`,
+`_is_new` (core.py) skips the second visit. Two copies would make `files:`
+wrong, which `--rebuild` compares with the metadata, and an LLM could edit
+only one of them.
 
 ## Testing conventions
 
