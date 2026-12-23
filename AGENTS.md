@@ -71,6 +71,17 @@ heading and its closing fence, and the metadata block at the end. The fence
 around a file must stay longer than any fence in it. If you add a code
 block to a file surrounded by three backticks, use four around the file.
 
+- **To add a file**, add a block like the others: a heading holding only its
+  path in backticks, written like the other paths, then a blank line and its
+  code in a fence. Give it a path that no other block has.
+- **To rename a file**, change the path in its heading.
+- **To delete a file**, remove its heading and its block.
+
+Leave the metadata block as it is in the three cases. `--rebuild` writes the
+new files and says so. It reports a renamed or deleted file as missing, with
+exit code 1: that is expected, so say in your answer which files you renamed
+or deleted.
+
 ## Describing what a file contains
 
 Two optional fields, useful when you're the one generating a snapshot
@@ -226,6 +237,10 @@ tool's own markers in prose):
   written and read in snapshot.py only: a fence longer than any in the
   content, a reading in order, and the hashes to decide. Snapshots made by
   4.7 have neither, and still go through the regexes of rebuilder.py.
+- A block with an unknown path is a file added by an LLM, unless it is an
+  example in a README shown for context, which is not fenced. Nothing in the
+  document tells one from the other, so the assembly reads its own document
+  and records these examples (`quoted`, in the metadata).
 - The truncation-warning check used to do a bare `"[TRUNCATED]" in content`
   substring search. `core.py`, `rebuilder.py`, and the test suite all
   legitimately contain that string without ever being truncated. Now

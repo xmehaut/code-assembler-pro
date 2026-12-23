@@ -15,11 +15,12 @@ Three things tell the structure from the content:
 
 import json
 import re
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
+from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import accumulate, islice
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from itertools import accumulate, chain, islice
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 _METADATA_MARKER = "<!-- CODE_ASSEMBLER_METADATA"
 _SPACE_RE = re.compile(r"\s*")
@@ -119,6 +120,10 @@ class SnapshotReader:
     only the structure, and an LLM may have altered it: left a file out, added
     a code block, shortened a fence. A content is then given only if a single
     header can be the file's own, and with a warning if its end is not clear.
+
+    A header that is in no file, with a path that is not one of the snapshot, is
+    a file added since (`new`), unless it was already there when the snapshot
+    was made: a README shown for context may hold one (`quoted`).
     """
 
     def __init__(self, document: str, is_original: Callable[[str, str], bool]):
@@ -137,7 +142,9 @@ class SnapshotReader:
         self._read_in_order()
         self._block_set = set(self._blocks)
         self._intact = _Spans()
-        self._modified: List[_Header] = []
+        self._not_intact: List[_Header] = []  # headers of modified and new files
+        self.quoted: List[str] = []
+        self.new: Dict[str, FoundContent] = {}
 
     def _read_in_order(self) -> None:
         """
@@ -159,15 +166,22 @@ class SnapshotReader:
             closing = self._first_closing(header)
             position = closing.end() if closing else header.content_start
 
-    def read(self, paths: List[str]) -> Dict[str, FoundContent]:
-        """Content of each file. Those that were not modified are looked for
-        first: what is inside them is then known to be content."""
+    def read(self, paths: List[str], quoted: Optional[List[str]] = None) -> Dict[str, FoundContent]:
+        """
+        Content of each file. Those that were not modified are looked for
+        first: what is inside them is then known to be content.
+
+        Also fills `new`, the files added since, and `quoted`, the paths of the
+        headers that are in no file and are not the one of a file. The latter is
+        for the assembly, which records it. It is given back here to rebuild.
+        """
         by_path: Dict[str, List[_Header]] = {}
         # Any header may be the right one if the hash says so, even in a README
         for header in [*self._blocks, *(h for h in self._headers if h not in self._block_set)]:
             by_path.setdefault(header.path, []).append(header)
 
         found: Dict[str, FoundContent] = {}
+        own = set()
         spans = []
         for path in paths:
             for header in by_path.get(_normalize(path), []):
@@ -175,15 +189,83 @@ class SnapshotReader:
                 if content is not None:
                     spans.append((header.start, header.content_start + len(content)))
                     found[path] = FoundContent(content, intact=True)
+                    own.add(header)
                     break
 
         self._intact = _Spans(spans)
-        modified = {_normalize(path) for path in paths if path not in found}
-        self._modified = [h for h in self._headers if h.path in modified]
+        candidates = Counter(
+            h.path for h in self._headers if h not in own and not self._intact.contain(h.start))
+        before = Counter(quoted or [])
+        # If there are no more headers than examples of it, the file is gone
+        modified = {path for path in map(_normalize, (p for p in paths if p not in found))
+                    if candidates[path] > before[path]}
+        self._not_intact = [h for h in self._headers if h.path in modified]
+        outside = self._headers_in_no_file(own, modified, quoted)
+        self.quoted = [header.path for header in outside]
+        known = {_normalize(path) for path in paths}
+        added = {}
+        if quoted is not None:
+            added = self._added([h for h in outside if h.path not in known], quoted)
+
+        blocks = []
         for path in paths:
             if path not in found:
-                found[path] = self._modified_content(by_path.get(_normalize(path), []))
+                headers = by_path.get(_normalize(path), []) if _normalize(path) in modified else []
+                found[path], block = self._modified_content(headers, added)
+                blocks += block
+        self._read_new(added, blocks)
         return found
+
+    def _headers_in_no_file(
+            self, own: Set[_Header], modified: Set[str], quoted: Optional[List[str]],
+    ) -> List[_Header]:
+        """Headers of the document that are not the one of a file, nor in one."""
+        outside: Dict[_Header, None] = {}
+        for header in self._headers:
+            enclosing = self._inside.get(header)
+            if header in own or header.path in modified or self._intact.contain(header.start):
+                continue
+            if enclosing is not None and (
+                    enclosing.path in modified
+                    or (quoted is not None and enclosing in outside
+                        and enclosing.path not in quoted)):
+                continue  # in a modified file, or in a new one
+            outside[header] = None
+        return list(outside)
+
+    def _added(self, unknown: List[_Header], quoted: List[str]) -> Dict[str, List[_Header]]:
+        """
+        {path: headers} of the files added since the snapshot was made.
+
+        A header followed by a block that ends well is then part of the
+        structure: the file before it stops there.
+        """
+        counts, before = Counter(h.path for h in unknown), Counter(quoted)
+        added: Dict[str, List[_Header]] = {}
+        for header in unknown:
+            if counts[header.path] > before[header.path]:
+                added.setdefault(header.path, []).append(header)
+        for header in sorted(chain(*added.values()), key=lambda h: h.start, reverse=True):
+            closing = self._first_closing(header)
+            if closing is not None and self._is_end_of_block(closing):
+                insort(self._not_intact, header, key=lambda h: h.start)
+        # A path that was quoted: one of these headers is the example
+        for path, headers in added.items():
+            if before[path]:
+                self.new[path] = FoundContent(None, (
+                    "Can't be told from an example that a README of the snapshot gives of it"))
+            elif len(headers) > 1:
+                self.new[path] = FoundContent(None, "Several blocks have this path")
+        return added
+
+    def _read_new(self, added: Dict[str, List[_Header]], blocks: List[Tuple[int, int]]) -> None:
+        """Content of the files added, except those that ended up in one of the
+        `blocks`: see the warning given with it."""
+        for path, headers in added.items():
+            in_blocks = _Spans(blocks)
+            if path not in self.new and not in_blocks.contain(headers[0].start):
+                self.new[path], block = self._block(headers[0], added)
+                blocks += block
 
     def _first_closing(self, header: _Header) -> Optional["re.Match[str]"]:
         return _closing_re(header.fence).search(self._text, header.content_start)
@@ -207,10 +289,13 @@ class SnapshotReader:
                 return content
         return None
 
-    def _modified_content(self, headers: List[_Header]) -> FoundContent:
+    def _modified_content(
+            self, headers: List[_Header], added: Dict[str, List[_Header]],
+    ) -> Tuple[FoundContent, List[Tuple[int, int]]]:
         """
         The content of a file that is not the original one: modified since,
-        truncated, compressed, or with mixed line endings.
+        truncated, compressed, or with mixed line endings. Then the part of the
+        document it was read from, if any.
         """
         own = []
         for header in headers:
@@ -223,21 +308,31 @@ class SnapshotReader:
                 continue  # within a longer fence, it can only be content
             own.append(header)
         if not own:
-            return FoundContent(None, "Content not found")
+            return FoundContent(None, "Content not found"), []
         if len(own) > 1 or own[0] in self._inside:
             return FoundContent(None, (
-                "Modified, and can't be told from an example quoting it in another file"))
+                "Modified, and can't be told from an example quoting it in another file")), []
+        return self._block(own[0], added)
 
-        header = own[0]
+    def _block(
+            self, header: _Header, added: Dict[str, List[_Header]],
+    ) -> Tuple[FoundContent, List[Tuple[int, int]]]:
         closings = self._closings(header, self._limit(header))
         if not closings:
-            return FoundContent(None, "Closing fence not found")
+            return FoundContent(None, "Closing fence not found"), []
         first, last = closings[0], closings[-1]
         ends_well = self._is_end_of_block(first)
         closing = first if ends_well or header.fence > 3 else last
-        return FoundContent(self._content(header, closing), None if ends_well else (
-            "modified, and where it ends is not clear: a code block may have been added to it "
-            "without a longer fence around the file. Check its end"))
+        problem = None
+        if not ends_well:
+            problem = ("where it ends is not clear: a code block may have been added to it "
+                       "without a longer fence around the file. Check its end")
+            swallowed = [path for path, headers in added.items()
+                         if any(header.start < h.start < closing.start() for h in headers)]
+            if swallowed:
+                problem += f", and whether these are new files: {', '.join(swallowed)}"
+        content = FoundContent(self._content(header, closing), problem)
+        return content, [(header.start, closing.start())]
 
     def _content(self, header: _Header, closing: "re.Match[str]") -> str:
         # The line break before the closing fence is not in the content
@@ -250,8 +345,8 @@ class SnapshotReader:
         end = _next_in(self._intact.starts, header.start, len(self._text))
         if header.fence == 3:
             end = _next_in(self._readmes, header.start, end)
-        following = bisect_right(self._modified, header.start, key=lambda h: h.start)
-        for other in islice(self._modified, following, None):
+        following = bisect_right(self._not_intact, header.start, key=lambda h: h.start)
+        for other in islice(self._not_intact, following, None):
             if other.start >= end:
                 break
             if other.fence >= header.fence:
@@ -265,7 +360,8 @@ class SnapshotReader:
         if start >= len(self._text) or _is_in(self._intact.starts, start):
             return True
         if _is_in(self._headings, start):
-            return _is_in(self._readmes, start) or any(h.start == start for h in self._modified)
+            return _is_in(self._readmes, start) or any(
+                h.start == start for h in self._not_intact)
         return _DIRECTORY_RE.match(self._text, start) is not None
 
 

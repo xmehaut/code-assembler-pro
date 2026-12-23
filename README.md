@@ -110,6 +110,14 @@ Each file is written under `--output-dir`, at its path relative to the directory
 
 **If a file of the snapshot is missing, `--rebuild` says which and exits with code 1.** The others are written.
 
+Your LLM may also change the list of files:
+
+- **A new file** is a block like the others: a heading with nothing but its path in backticks, then its code. `--rebuild` writes it, in UTF-8 with LF line endings, and says so. It never replaces a file that was already in the output directory with another content.
+- **A renamed file** is a block with another path. The new file is written, and the old one reported as missing.
+- **A deleted file** is a block that is no longer there. It is reported as missing. `--rebuild` never deletes a file of the output directory: that's for you to do.
+
+So after a renaming or a deletion, the exit code is 1 by design: check that the missing files are the ones you expect. In a snapshot made by 4.7 or earlier, new files are not recognized.
+
 A file that isn't UTF-8 also comes back intact if unmodified. It is read in the encoding it declares (`# -*- coding: … -*-`, `<?xml encoding="…"?>`), or else in a guessed one, and then some characters may be wrong in the snapshot. In a UTF-8 file with a few invalid bytes, those are shown as `�`. If its bytes couldn't be restored, a file is left out. The *Stats* section of the snapshot names all of these files, and the ones left out for another reason, such as their size.
 
 ### 4. Compress a Dependency (The "Skeleton" Workflow)

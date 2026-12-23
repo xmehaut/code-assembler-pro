@@ -262,7 +262,8 @@ class MarkdownFormatter:
         }
         return self.render("components/frontmatter.md.j2", data)
 
-    def generate_metadata_block(self, entries: List[FileEntry]) -> str:
+    def generate_metadata_block(
+            self, entries: List[FileEntry], quoted: Optional[List[str]] = None) -> str:
         """
         Generate a hidden JSON metadata block at the end of the Markdown file.
 
@@ -281,6 +282,10 @@ class MarkdownFormatter:
         not UTF-8 with LF endings, but the key itself is always written:
         without it, `--rebuild` takes the snapshot for one made by 4.7,
         which didn't record formats.
+
+        `quoted`, if any, lists the headers that are in no file: those of the
+        examples in the READMEs shown for context. Without it, `--rebuild` would
+        take them for files added since (see snapshot.SnapshotReader).
         """
         meta_files = {}
         meta_hashes = {}
@@ -302,6 +307,8 @@ class MarkdownFormatter:
             "hashes": meta_hashes,
             "formats": meta_formats,
         }
+        if quoted:
+            metadata["quoted"] = quoted
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers
         # indent=2 makes it readable for debugging in raw text mode

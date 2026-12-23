@@ -152,6 +152,10 @@ def main() -> None:
                 print(f"\n{EMOJI['warning']} Rebuild completed with {len(errors)} warning(s):")
                 for err in errors:
                     print(f"   - {err}")
+            if rebuilder.new:
+                print()
+                for path in rebuilder.new:
+                    print(f"New file, not in the original snapshot: {path}")
             if rebuilder.differing:
                 shown = rebuilder.differing[:20]
                 print(f"\n{len(rebuilder.differing)} file(s) differ from the ones assembled "

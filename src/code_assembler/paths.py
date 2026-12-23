@@ -9,6 +9,7 @@ slashes. `--since` and `--rebuild` start from these keys.
 import ntpath
 import os
 import re
+from itertools import chain
 from types import ModuleType
 from typing import Dict, Iterable, Optional
 
@@ -95,23 +96,25 @@ def _climbs(relative: str) -> bool:
     return relative.split(os.sep, 1)[0] == os.pardir
 
 
-def without_common_climb(keys: Iterable[str]) -> Dict[str, str]:
+def without_common_climb(keys: Iterable[str], added: Iterable[str] = ()) -> Dict[str, str]:
     """
     {key: path}, where path is the key without its leading `../`s if every
     relative key has the same number of them, and the key itself otherwise.
+    The same `../`s are removed from the `added` keys that start with them.
 
     A snapshot made from a directory that doesn't hold the files (`../p/src`,
     absolute paths in a config) only has keys like `../p/src/a.py`. They are
     relative to the directory they climb to, in which the file is `p/src/a.py`.
     """
-    climbs = {}
-    for key in keys:
-        if not _DRIVE_KEY_RE.fullmatch(key):
-            parts = key.split("/")
-            climbs[key] = next((i for i, part in enumerate(parts) if part != ".."), len(parts))
-    common = set(climbs.values())
-    climb = common.pop() if len(common) == 1 else 0
-    return {key: "/".join(key.split("/")[climb if key in climbs else 0:]) for key in keys}
+    def climb(key: str) -> int:
+        parts = key.split("/")
+        return next((i for i, part in enumerate(parts) if part != ".."), len(parts))
+
+    keys = list(keys)
+    climbs = {climb(key) for key in keys if not _DRIVE_KEY_RE.fullmatch(key)}
+    common = climbs.pop() if len(climbs) == 1 else 0
+    return {key: "/".join(key.split("/")[common if climb(key) >= common else 0:])
+            for key in chain(keys, added)}
 
 
 def reason_to_refuse(path: str) -> Optional[str]:

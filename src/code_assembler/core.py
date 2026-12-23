@@ -21,7 +21,7 @@ from .file_io import (
 )
 from .formatters import MarkdownFormatter
 from .paths import file_key, path_from_here
-from .snapshot import frontmatter_int
+from .snapshot import SnapshotReader, frontmatter_int
 from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256, bytes_sha256, warn
 
 
@@ -53,6 +53,7 @@ class CodebaseAssembler:
         self.content_buffer: List[str] = []
         self.formatter = MarkdownFormatter()
         self._seen: Set[str] = set()
+        self._contents: Dict[str, int] = {}  # {key: hash of the text in the snapshot}
         self._walk_from(os.curdir)
         self._not_used: Dict[str, str] = {}  # {path given: why it is not used}
         self._excluded_names: List[str] = []
@@ -238,6 +239,7 @@ class CodebaseAssembler:
         )
 
         self.content_buffer.append(md_block)
+        self._contents[key] = hash(content)
         self.stats.add_file(get_file_extension(file_path), line_count, size_bytes)
         self.stats.update_largest_file(file_path, size_bytes)
         self.toc_entries.append(FileEntry(
@@ -402,12 +404,15 @@ class CodebaseAssembler:
             description=self.config.description,
         )
 
-        metadata_block = self.formatter.generate_metadata_block(self.toc_entries)
+        document = frontmatter + header + "\n\n" + full_content
+        reader = SnapshotReader(document, lambda key, text: hash(text) == self._contents[key])
+        reader.read(list(self._contents))
+        metadata_block = self.formatter.generate_metadata_block(self.toc_entries, reader.quoted)
 
         if self.config.show_progress:
             self._print_summary()
 
-        return frontmatter + header + "\n\n" + full_content + metadata_block
+        return document + metadata_block
 
     def _print_summary(self) -> None:
         """Print assembly summary to console."""
