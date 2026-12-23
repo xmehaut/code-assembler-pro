@@ -152,8 +152,8 @@ No tag yet: it goes on this commit once CI and TestPyPI have accepted it
 ## Step 5 — Wait for CI on This Commit
 
 In the repository's *Actions* tab, every job must be green on the commit
-you just pushed: the tests on Linux, Windows and macOS, and the round trip
-on this repository's own source.
+you just pushed: the tests on Linux, Windows and macOS, the round trip on
+this repository's own source, and the package, built, installed and used.
 
 **Don't build or publish before that.** A version published on PyPI can't
 be replaced: a problem found afterwards costs a new version number. If a
@@ -161,7 +161,7 @@ job fails, fix it, push another commit, and wait for CI again.
 
 ---
 
-## Step 6 — Build the Package
+## Step 6 — Build and Check the Package
 
 Build from the commit CI accepted, and nothing else:
 
@@ -178,72 +178,55 @@ dist/
 └── code_assembler_pro-X.Y.Z.tar.gz
 ```
 
-**Verify that Jinja2 templates are included:**
-```bash
-# Linux/macOS
-unzip -l dist/*.whl | grep j2
+CI built and checked its own files. These are the ones you will publish, so
+check them too.
 
-# Windows PowerShell
-Get-ChildItem dist/*.whl | ForEach-Object { tar -tf $_.FullName } | Select-String "j2"
+**Install the wheel in a new environment, and use it:**
+```bash
+python .github/scripts/check_package.py dist/code_assembler_pro-X.Y.Z-py3-none-any.whl
 ```
 
-The `*.j2` files **must** appear in the list (otherwise the package will
-crash at runtime). This check matters most exactly when you've just added a
-*new* template file — `package-data` in `pyproject.toml` uses a glob
-(`templates/*.j2`, `templates/components/*.j2`), so a new file in either of
-those two directories is picked up automatically, but a template added
-somewhere else wouldn't be — that's the failure mode this step catches.
+The script creates the environment and removes it. It checks `--version`,
+the round trip on this repository, `--compress` on Python without any extra,
+a `modules` config, then `--compress` on JavaScript with the `compress-js`
+extra. Every line must say `OK`. It fails if a template is not in the wheel
+(`package-data` in `pyproject.toml` only covers `templates/` and
+`templates/components/`) or if a dependency is not declared.
+
+**Check what PyPI will read:** the metadata, and the README of the project
+page.
+```bash
+twine check dist/code_assembler_pro-X.Y.Z*
+```
 
 ---
 
 ## Step 7 — Publish to TestPyPI
 
+A version can be uploaded **only once**, to TestPyPI too: its files can't be
+replaced, even after deleting them. If something is wrong from here on, the
+fix needs a new version number: **go back to Step 2.** That is why
+everything that can be checked without uploading is in Step 6.
+
 ```bash
 twine upload --repository testpypi dist/code_assembler_pro-X.Y.Z*
 ```
 
-**Test the standard installation:**
+Only two things are left to check, that a local file can't show:
+
+- the project page on TestPyPI: the README is displayed as it should be,
+  the links in the sidebar work;
+- the package can be installed by its name, in a new environment:
+
 ```bash
-mkdir test_install && cd test_install
-python -m venv venv && .\venv\Scripts\activate
+python -m venv test_install
+test_install\Scripts\activate        # Linux/macOS: source test_install/bin/activate
 
 pip install --index-url https://test.pypi.org/simple/ \
             --extra-index-url https://pypi.org/simple/ \
             code-assembler-pro==X.Y.Z
 
-code-assembler --version
-code-assembler --help
-```
-
-**Test compression extras:**
-```bash
-# Install with web compression support
-pip install --index-url https://test.pypi.org/simple/ \
-            --extra-index-url https://pypi.org/simple/ \
-            "code-assembler-pro[compress-web]==X.Y.Z"
-
-# Verify Python compression (no extra needed)
-code-assembler src/ --ext py --compress --output skeleton.md
-cat skeleton.md   # Check that bodies are replaced with '...'
-
-# Verify JS compression (requires compress-web extra)
-code-assembler src/ --ext js --compress --output skeleton_js.md
-```
-
-**Test the multi-module ("modules") config path**, since it's easy to
-forget it isn't exercised by any of the checks above:
-```bash
-cat > modules_smoke_test.json << 'EOF'
-{
-  "extensions": [".py"],
-  "output": "smoke.md",
-  "modules": {
-    "a": { "paths": ["src"] }
-  }
-}
-EOF
-code-assembler --config modules_smoke_test.json
-head -15 smoke_a.md   # frontmatter should show module: a, siblings: []
+code-assembler --version             # X.Y.Z
 ```
 
 ---
@@ -286,11 +269,11 @@ The package will be available at:
 [ ] 4. git commit + git push            → no tag yet
 [ ] 5. CI green on this commit          → nothing is built or published before
 [ ] 6. python -m build, from this commit → .whl + .tar.gz in dist/
-       Verify j2 templates inside the .whl (especially if one was just added)
+       python .github/scripts/check_package.py dist/<the .whl> → OK everywhere
+       twine check dist/*X.Y.Z*         → PASSED twice
 [ ] 7. twine upload --repository testpypi dist/*X.Y.Z*
-       Test standard install + --compress on Python files (no extra needed)
-       Test install with [compress-web] extra + --compress on .js files
-       Test a "modules" config end to end
+       Look at the project page, install by name
+       Something wrong? New version number, back to 2
 [ ] 8. git tag vX.Y.Z + git push origin vX.Y.Z
 [ ] 9. twine upload dist/*X.Y.Z*        → Production PyPI
 ```
@@ -316,7 +299,7 @@ To run it locally: `python .github/scripts/check_roundtrip.py`.
 |-------|----------|
 | `403 Forbidden` on twine | Check the token in `.pypirc` (TestPyPI token ≠ PyPI token) |
 | `code-assembler` not found | Run `pip install -e ".[dev]"` to register the entry point |
-| Missing templates in .whl | Check `package-data` configuration in `pyproject.toml` |
+| Missing templates in .whl (`check_package.py` fails) | Check `package-data` configuration in `pyproject.toml` |
 | Rebuild fails on paths | Ensure you are testing with a file containing the Metadata Block |
 | Clipboard fails on Linux | Install `xclip` or `xsel` (`sudo apt install xclip`) |
 | `--compress` does nothing on .js | Install `pip install "code-assembler-pro[compress-js]"` |

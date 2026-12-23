@@ -175,6 +175,10 @@ followed by `uv lock`, and `uv.lock` goes in the same commit. The lock
 records the project's own version too, so even a version bump makes it
 stale; CI installs with `uv sync --locked` and fails on a stale lock.
 
+The tests run on `src/`. What only shows in the installed package (a
+template outside of `package-data`, an undeclared dependency) is checked by
+`.github/scripts/check_package.py`, in CI and before a release.
+
 **CLI + `--config`: overrides must be forwarded explicitly — except for a
 `modules` config, where they're rejected outright.**
 The `--config file.json` + additional CLI flags pattern (`--compress`,

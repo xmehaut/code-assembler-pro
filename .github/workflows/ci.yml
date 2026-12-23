@@ -54,6 +54,22 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
 
+  package:
+    name: Installed package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Both archives, and the wheel is built from the source one: as
+      # `python -m build` does for a release
+      - name: Build
+        run: uv build --python 3.13
+
+      - name: Install the wheel in a new environment, and use it
+        run: uv run --no-project --python 3.13 python .github/scripts/check_package.py dist/*.whl
+
   changelog:
     name: Changelog fragments
     runs-on: ubuntu-latest

@@ -5,10 +5,11 @@ describe snapshots, and quote their markers and headers. Then the same with
 files written here in every line ending and a few encodings, so that
 the result doesn't depend on what Git did to line endings at checkout.
 
-    python .github/scripts/check_roundtrip.py
+    python .github/scripts/check_roundtrip.py [COMMAND]
 
 Uses the code in src/, through the command line, whether or not the
-package is installed. To be replaced by `--verify` once it exists
+package is installed; or COMMAND, the `code-assembler` of an installed
+package (see check_package.py). To be replaced by `--verify` once it exists
 (ROADMAP.md, 1.2).
 """
 import json
@@ -45,11 +46,13 @@ def files_of(root: Path) -> dict:
 
 
 def code_assembler(cwd: Path, *args: str) -> None:
-    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONIOENCODING="utf-8")
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    command = sys.argv[1:2]
+    if not command:
+        command = [sys.executable, "-m", "code_assembler"]
+        env["PYTHONPATH"] = str(ROOT / "src")
     result = subprocess.run(
-        [sys.executable, "-m", "code_assembler", *args], cwd=cwd, env=env,
-        capture_output=True, text=True, encoding="utf-8",
-    )
+        [*command, *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
     if result.returncode != 0:
         sys.exit(f"code-assembler {' '.join(args)} failed:\n{result.stdout}{result.stderr}")
 

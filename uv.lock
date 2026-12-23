@@ -55,7 +55,7 @@ wheels = [
 [[package]]
 name = "code-assembler-pro"
 version = "4.7.1"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "chardet" },
     { name = "jinja2" },
