@@ -267,10 +267,11 @@ class SnapshotReader:
         self._by_fence = {self._fence_line(header): header for header in self._headers}
         self._fences = self._find_fences()
         self._around: Set[int] = set()  # fences around the snapshot, or around files added to it
-        if beginning := _DOCUMENT_START_RE.search(text):
-            for fence, closing in _code_blocks(self._fences_between(0, beginning.start())):
-                if not closing and not text[fence.end:beginning.start()].strip():
-                    self._skip_around(fence, self._document_end)
+        beginning = _DOCUMENT_START_RE.search(text)
+        self._document_start = beginning.start() if beginning else 0
+        for fence, closing in _code_blocks(self._fences_between(0, self._document_start)):
+            if not closing and not text[fence.end:self._document_start].strip():
+                self._skip_around(fence, self._document_end)
         self.quoted: List[str] = []
         self.copies: Dict[str, int] = {}
         self.blocks: List[str] = []
@@ -315,10 +316,12 @@ class SnapshotReader:
         fences = self._fences_between(line, end)
         if not fences or line in self._by_fence or end in self._files:
             return
+        if self._end_after(line) != self._end_after(position):
+            return  # it is on the other side of the metadata block
         if not _MARKDOWN_RE.search(self._text, line, end):
             # It may be the end of the block before
             start = max(chain([0], (end for end in self._files if end <= position)))
-            if start <= self._document_end < position:
+            if start <= self._document_end < line:
                 start = self._document_end
             *_, (opening, closing) = _code_blocks(self._fences_between(start, position))
             if closing or opening != fences[0]:
@@ -380,7 +383,7 @@ class SnapshotReader:
         - `blocks`, the digests of the code blocks that are in no file, and of
           the headings that name a file but have no block.
         """
-        originals = self._find_originals(paths)
+        originals = self._find_originals(paths, Counter(quoted or []))
         if quoted is None:
             self.copies = {path: n for path, n in self._copies.items() if n != 1}
         else:
@@ -432,7 +435,8 @@ class SnapshotReader:
             self._find_unused(Counter(blocks), found | self.new)
         return found
 
-    def _find_originals(self, paths: List[str]) -> Dict[str, Tuple[_Header, str]]:
+    def _find_originals(
+            self, paths: List[str], quoted: Dict[str, int]) -> Dict[str, Tuple[_Header, str]]:
         """
         {path: (header, content)} of the files whose original content is in the
         document. Also counts the blocks that hold it (`_copies`).
@@ -440,6 +444,9 @@ class SnapshotReader:
         A block of the document comes first, then any header: a fence that a
         README leaves open may hide a file. Each file found is content for the
         others, so the document is then read again.
+
+        Before the document, or after it, an LLM may show a file as it was: this
+        is not the file if the document has a block for it, modified.
         """
         by_path: Dict[str, List[_Header]] = {}
         for header in self._headers:
@@ -450,7 +457,12 @@ class SnapshotReader:
             found = {}
             self._copies = {}
             for path in paths:
-                originals = [(h, content) for h in by_path.get(_normalize(path), [])
+                headers = by_path.get(_normalize(path), [])
+                there = [h for h in headers if self._is_in_document(h)]
+                # Without the examples, those in the other files or known at the assembly
+                if sum(self._may_be_a_file(h) for h in there) > quoted[_normalize(path)]:
+                    headers = there
+                originals = [(h, content) for h in headers
                              if (content := self._original_content(path, h)) is not None]
                 blocks = [original for original in originals if original[0] in self._blocks]
                 self._copies[path] = len(blocks)
@@ -460,6 +472,15 @@ class SnapshotReader:
                 break
             self._read_again(found, paths)
         return found
+
+    def _is_in_document(self, header: _Header) -> bool:
+        return self._document_start <= header.start < self._document_end
+
+    def _may_be_a_file(self, header: _Header) -> bool:
+        """Not an example in a longer fence, or in a file that was not modified."""
+        enclosing = self._inside.get(header)
+        return not self._intact.contain(header.start) and (
+            enclosing is None or not enclosing.shows(header))
 
     def _read_again(self, found: Dict[str, Tuple[_Header, str]], paths: List[str]) -> None:
         own = {header for header, _ in found.values()}
@@ -639,8 +660,8 @@ class SnapshotReader:
             own.append(header)
         if not own:
             return FoundContent(None, "Content not found")
-        # After the metadata, an LLM may show again what it changed: see `unused`
-        own = [h for h in own if h.start < self._document_end] or own
+        # Elsewhere, an LLM may show again what it changed: see `unused`
+        own = [h for h in own if self._is_in_document(h)] or own
         if len(own) > 1 or own[0] in self._inside:
             return FoundContent(None, (
                 "Modified, and can't be told from an example quoting it in another file"))

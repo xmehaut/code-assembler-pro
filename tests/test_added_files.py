@@ -426,6 +426,58 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
         self.assertEqual(self.rebuild(snapshot + "\n\nDone.\n"), ({**FILES, "src/z.py": "Z = 2\n"}, []))
         self.assert_reported(snapshot + "\n\n" + LOST, {**FILES, "src/z.py": "Z = 2\n"})
 
+    def test_a_lost_block_then_a_new_file_on_each_side_of_the_metadata(self):
+        """The first one was taken for the fence around the second: it crashed,
+        and no file was written."""
+        snapshot = self.assemble()
+        end = snapshot.index("\n\n<!-- CODE_ASSEMBLER_METADATA")
+        snapshot = snapshot[:end] + "\n\n**src/lost.py**\n\n" + LOST + snapshot[end:]
+        for between in ("\n", "\n\n", "\n\nHere:\n\n"):
+            with self.subTest(between=between):
+                self.assert_reported(snapshot + between + NEW, {**FILES, "src/new.py": "NEW = 1\n"})
+
+    def test_the_original_shown_in_a_comment_does_not_replace_the_file(self):
+        """An LLM shows the file as it was, then as it is. The file is the one
+        of the document, wherever the comment is."""
+        old, new = (block("src/a.py", f"A = {n}\n") for n in (1, 2))
+        readme = f"# App\n\n---\n\n{old}"  # it shows the original content too
+        for name, files in {"no README": FILES, "README": {**FILES, "src/README.md": readme}}.items():
+            snapshot = self.assemble(files)
+            start = snapshot.rindex("### `src/a.py`")
+            for version in ("A = 1", "A = 2"):
+                document = snapshot[:start] + snapshot[start:].replace("A = 1", version)
+                for shown in ([old], [new], [old, new], [new, old]):
+                    comment = "".join(f"Version {i}:\n\n{text}\n" for i, text in enumerate(shown))
+                    for place, edited in {
+                        "before": f"{comment}\n{document}", "after": f"{document}\n\n{comment}",
+                        "before, in a block": f"{comment}\n```markdown\n{document}\n```\n",
+                    }.items():
+                        with self.subTest(files=name, document=version, comment=comment, place=place):
+                            written, messages = self.rebuild(edited)
+                            self.assertEqual(written, {**FILES, "src/a.py": version + "\n"})
+                            if name == "no README":  # otherwise it was there already
+                                self.assertEqual(len(messages), len(shown), messages)
+                            for message in messages:
+                                self.assertIn("another block for src/a.py, not used", message)
+
+    def test_a_file_moved_out_of_the_document_is_still_found(self):
+        """Its examples, in the files and the READMEs, are not blocks for it."""
+        example = block("src/a.py", "EXAMPLE\n")
+        files = {**FILES, "src/guide.md": example}
+        with_guide = self.assemble({**files, "src/README.md": f"# App\n\n---\n\n{example}"}, extensions=(".py", ".md"))
+        only_shown = self.assemble({**FILES, "src/README.md": f"# App\n\n---\n\n{example}"})
+        for snapshot in (with_guide, only_shown):
+            start = snapshot.index("### `src/a.py`\n\n```python\nA = 1")
+            end = snapshot.index("### `src/", start + 1)
+            for place, edited in {
+                "after": snapshot[:start] + snapshot[end:] + "\n\n" + snapshot[start:end],
+                "before": snapshot[start:end] + "\n" + snapshot[:start] + snapshot[end:],
+            }.items():
+                with self.subTest(place=place, guide=snapshot is with_guide):
+                    written, messages = self.rebuild(edited)
+                    self.assertEqual(written["src/a.py"], "A = 1\n")
+                    self.assertEqual(messages, [])
+
     def test_a_known_file_after_the_metadata(self):
         """The one of the document is used, if there is one."""
         snapshot = self.assemble()
