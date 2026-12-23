@@ -177,7 +177,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |
-| `--compress` / `-z` | **(v4.5)** Compress to signatures + docstrings only |
+| `--compress` / `-z` | **(v4.5)** Leave the bodies of the functions out |
 | `--compress-level` | **(v4.5)** `signatures` (default) or `docstrings_only` |
 | `--interactive` / `-i` | Launch the interactive wizard |
 | `--description` | Free-text description embedded in the frontmatter |
@@ -207,7 +207,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 
 ## 🗜️ Compression Mode — How It Works
 
-`--compress` reduces each file to its structural skeleton. The goal is to give an LLM
+`--compress` reduces each file to a map: everything but the bodies of the functions. Signatures, docstrings, imports, constants and the code at the level of the module stay. The goal is to give an LLM
 full context about a codebase's shape and API surface without the implementation noise.
 
 ```python
@@ -225,6 +225,8 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
     ...
 ```
 
+- **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte. In the other languages, a body becomes `{ /* ... */ }`, or `{}` if it is a mere expression (`x => x * 2`). A map is always valid code.
+
 **Language support:**
 
 | Language | Requirement |
@@ -237,6 +239,10 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
 | Java | `pip install "code-assembler-pro[compress-java]"` |
 | C | `pip install "code-assembler-pro[compress-c]"` |
 | C++ | `pip install "code-assembler-pro[compress-cpp]"` |
+| C# | `pip install "code-assembler-pro[compress-cs]"` |
+| PHP | `pip install "code-assembler-pro[compress-php]"` |
+| Ruby | `pip install "code-assembler-pro[compress-rb]"` |
+| Lua, Swift, Kotlin, Scala | `pip install "code-assembler-pro[compress-all]"` |
 
 Missing parsers are reported at startup with the exact install command — other files are passed through unchanged.
 

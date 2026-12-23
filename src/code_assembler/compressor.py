@@ -1,14 +1,19 @@
 """
 Code compression module for Code Assembler Pro.
 
-Reduces source files to their structural skeleton — signatures and docstrings —
-using tree-sitter parsers (installed individually per language) or the Python
-stdlib `ast` module as a zero-dependency fallback for Python files.
+Reduces source files to a map: what they offer, without the bodies of the
+functions. Signatures, docstrings, imports, constants and the code at the level
+of the module stay.
 
 Architecture:
     * Python files  → stdlib `ast`  (always available, no install needed)
     * Other languages → tree-sitter with per-language packages (optional)
         pip install tree-sitter tree-sitter-javascript tree-sitter-rust ...
+
+One rule for all the languages: the exact extent of the body is replaced, and
+nothing else is touched. So a change in a body, a comment included, does not
+change the map by a byte, and a map can be parsed again. Both are checked on
+real code by `.github/scripts/check_maps.py`.
 
 The compressor is initialised once by CodebaseAssembler with the list of
 extensions configured by the user. It resolves and loads only the parsers
@@ -18,115 +23,123 @@ can install them selectively.
 
 import ast
 import importlib
+import io
+import re
+import tokenize
+import warnings
+from bisect import bisect_right
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
 
 from .constants import LANGUAGE_MAP, EMOJI
 
-# ---------------------------------------------------------------------------
-# Mapping: language name → tree-sitter PyPI package / importable module name
-# These are the *individual* packages (tree-sitter ≥ 0.21 API).
-# ---------------------------------------------------------------------------
-TREESITTER_MODULE_MAP: Dict[str, str] = {
-    "python":       "tree_sitter_python",
-    "javascript":   "tree_sitter_javascript",
-    "jsx":          "tree_sitter_javascript",   # same grammar
-    "typescript":   "tree_sitter_typescript",
-    "tsx":          "tree_sitter_typescript",   # same grammar
-    "rust":         "tree_sitter_rust",
-    "go":           "tree_sitter_go",
-    "java":         "tree_sitter_java",
-    "c":            "tree_sitter_c",
-    "cpp":          "tree_sitter_cpp",
-    "ruby":         "tree_sitter_ruby",
-    "php":          "tree_sitter_php",
-    "csharp":       "tree_sitter_c_sharp",
-    "lua":          "tree_sitter_lua",
-    "swift":        "tree_sitter_swift",
-    "kotlin":       "tree_sitter_kotlin",
-    "scala":        "tree_sitter_scala",
-    "r":            "tree_sitter_r",
+# (start, end, replacement), in bytes. They never overlap.
+_Edit = Tuple[int, int, bytes]
+
+
+@dataclass(frozen=True)
+class Compressed:
+    """
+    The map of a file. `whole` says why, if the file was left as it is.
+    `partial` means that the parser did not understand everything: some bodies
+    may be left.
+    """
+    text: str
+    whole: Optional[str] = None
+    partial: bool = False
+
+
+@dataclass(frozen=True)
+class Grammar:
+    """
+    What tree-sitter calls the functions of a language.
+
+    `functions` gives, for each type of node, where its body is: a field, a type
+    of child, or "" if the node is the body itself, from its opening brace on.
+    A node that has no such body is not a function, or an abstract one.
+    """
+    package: str
+    functions: Dict[str, str]
+    entry: str = "language"  # the function of the package that gives the grammar
+    # Instead of a body between braces, and of one that is a mere expression.
+    # Both are valid code, so that a map can be parsed again.
+    block: str = " /* ... */ "
+    expression: str = "{}"
+    # Where the body starts, if there are no braces but a final "end"
+    header: Tuple[str, ...] = ()
+    # The parameters of a lambda are inside its braces: they end here
+    arrows: FrozenSet[str] = frozenset()
+    # {node: children that hold the bodies}: it is then not a body itself
+    accessors: Dict[str, FrozenSet[str]] = field(default_factory=dict)
+
+    @property
+    def pip_name(self) -> str:
+        return self.package.replace("_", "-")
+
+
+def _with_body(*types: str) -> Dict[str, str]:
+    return dict.fromkeys(types, "body")
+
+
+_JAVASCRIPT = Grammar("tree_sitter_javascript", _with_body(
+    "function_declaration", "generator_function_declaration", "function_expression",
+    "generator_function", "arrow_function", "method_definition", "class_static_block"))
+_TYPESCRIPT = Grammar(
+    "tree_sitter_typescript", _JAVASCRIPT.functions, entry="language_typescript")
+
+GRAMMARS: Dict[str, Grammar] = {
+    "javascript": _JAVASCRIPT,
+    "jsx": _JAVASCRIPT,
+    "typescript": _TYPESCRIPT,
+    "tsx": Grammar("tree_sitter_typescript", _JAVASCRIPT.functions, entry="language_tsx"),
+    "rust": Grammar("tree_sitter_rust", _with_body("function_item", "closure_expression")),
+    "go": Grammar("tree_sitter_go", _with_body(
+        "function_declaration", "method_declaration", "func_literal")),
+    "java": Grammar("tree_sitter_java", {
+        **_with_body("method_declaration", "constructor_declaration",
+                     "compact_constructor_declaration", "lambda_expression"),
+        # The only blocks that are not in a function are those that initialize
+        "block": "",
+    }),
+    "c": Grammar("tree_sitter_c", _with_body("function_definition")),
+    # An expression: `try { ... } catch { ... }` as the body of a function
+    "cpp": Grammar("tree_sitter_cpp", _with_body("function_definition", "lambda_expression"),
+                   expression="{ /* ... */ }"),
+    "csharp": Grammar("tree_sitter_c_sharp", {
+        **_with_body("method_declaration", "constructor_declaration", "destructor_declaration",
+                     "operator_declaration", "conversion_operator_declaration",
+                     "local_function_statement", "accessor_declaration", "lambda_expression"),
+        "anonymous_method_expression": "block",
+        "property_declaration": "arrow_expression_clause",
+        "indexer_declaration": "arrow_expression_clause",
+    }, expression="default"),
+    "php": Grammar("tree_sitter_php", _with_body(
+        "function_definition", "method_declaration", "anonymous_function",
+        "anonymous_function_creation_expression", "arrow_function", "property_hook"),
+        entry="language_php", expression="null"),
+    "ruby": Grammar("tree_sitter_ruby", _with_body("method", "singleton_method", "lambda"),
+                    block=" # ...\n", expression="nil", header=("parameters", "name")),
+    "lua": Grammar("tree_sitter_lua", _with_body("function_declaration", "function_definition"),
+                   block=" --[[ ... ]] ", header=("parameters",)),
+    "swift": Grammar("tree_sitter_swift", {
+        **_with_body("function_declaration", "init_declaration", "deinit_declaration"),
+        **dict.fromkeys(("computed_property", "computed_getter", "computed_setter",
+                         "computed_modify", "willset_clause", "didset_clause", "lambda_literal"), ""),
+    }, arrows=frozenset({"in"}), accessors={
+        "computed_property": frozenset({"computed_getter", "computed_setter", "computed_modify"})}),
+    "kotlin": Grammar("tree_sitter_kotlin", {
+        **dict.fromkeys(("function_declaration", "anonymous_function", "getter", "setter"),
+                        "function_body"),
+        "anonymous_initializer": "block", "secondary_constructor": "block", "lambda_literal": "",
+    }, arrows=frozenset({"->"})),
+    "scala": Grammar("tree_sitter_scala", {"function_definition": "body", "lambda_expression": "=>"}),
 }
 
-# ---------------------------------------------------------------------------
-# Per-language tree-sitter node configuration
-# function_types : node types that represent a callable definition
-# class_types    : node types that represent a class / struct / impl block
-# body_type      : name of the child node that holds the body
-# brace_style    : True for { } languages, False for indentation-based
-# ---------------------------------------------------------------------------
-LANGUAGE_NODE_CONFIG: Dict[str, Dict] = {
-    "python": {
-        "function_types": {"function_definition"},
-        "class_types":    {"class_definition"},
-        "body_type":      "block",
-        "brace_style":    False,
-    },
-    "javascript": {
-        "function_types": {
-            "function_declaration",
-            "method_definition",
-            "generator_function_declaration",
-        },
-        "class_types":  {"class_declaration"},
-        "body_type":    "statement_block",
-        "brace_style":  True,
-    },
-    "typescript": {
-        "function_types": {
-            "function_declaration",
-            "method_definition",
-            "generator_function_declaration",
-        },
-        "class_types":  {"class_declaration", "interface_declaration"},
-        "body_type":    "statement_block",
-        "brace_style":  True,
-    },
-    "rust": {
-        "function_types": {"function_item"},
-        "class_types":    {"impl_item", "trait_item"},
-        "body_type":      "block",
-        "brace_style":    True,
-    },
-    "go": {
-        "function_types": {"function_declaration", "method_declaration"},
-        "class_types":    set(),
-        "body_type":      "block",
-        "brace_style":    True,
-    },
-    "java": {
-        "function_types": {"method_declaration", "constructor_declaration"},
-        "class_types":    {"class_declaration", "interface_declaration"},
-        "body_type":      "block",
-        "brace_style":    True,
-    },
-    "c": {
-        "function_types": {"function_definition"},
-        "class_types":    {"struct_specifier"},
-        "body_type":      "compound_statement",
-        "brace_style":    True,
-    },
-    "cpp": {
-        "function_types": {"function_definition"},
-        "class_types":    {"class_specifier", "struct_specifier"},
-        "body_type":      "compound_statement",
-        "brace_style":    True,
-    },
-}
-
-# Aliases for languages sharing a grammar
-LANGUAGE_NODE_CONFIG["jsx"] = LANGUAGE_NODE_CONFIG["javascript"]
-LANGUAGE_NODE_CONFIG["tsx"] = LANGUAGE_NODE_CONFIG["typescript"]
-
-
-# ---------------------------------------------------------------------------
 
 class CodeCompressor:
     """
-    Compresses source files to structural skeletons.
-
-    Signatures and docstrings are preserved; implementation bodies are
-    replaced with ``...``.
+    Compresses source files to maps.
 
     Python files are always handled via stdlib ``ast`` (zero external deps).
     All other languages require the corresponding ``tree-sitter-<lang>``
@@ -155,18 +168,14 @@ class CodeCompressor:
 
     def _load_parsers(self, extensions: List[str]) -> None:
         """Dynamically import tree-sitter parsers for non-Python extensions."""
-        langs_needed: Set[str] = set()
-        for ext in extensions:
-            lang = self._ext_to_lang(ext)
-            if lang and lang != "python" and lang in TREESITTER_MODULE_MAP:
-                langs_needed.add(lang)
-
+        langs_needed: Set[str] = {
+            lang for lang in map(self._ext_to_lang, extensions) if lang in GRAMMARS}
         if not langs_needed:
             return
 
         # Check tree-sitter core first
         try:
-            from tree_sitter import Language, Parser  # noqa: F401
+            from tree_sitter import Language, Parser
         except ImportError:
             print(
                 f"  {EMOJI['warning']} tree-sitter core not found. "
@@ -174,17 +183,14 @@ class CodeCompressor:
             )
             return
 
-        from tree_sitter import Language, Parser
-
         for lang in sorted(langs_needed):
-            module_name = TREESITTER_MODULE_MAP[lang]
-            pip_name = module_name.replace("_", "-")
+            grammar = GRAMMARS[lang]
             try:
-                module = importlib.import_module(module_name)
-                language = Language(module.language())
-                self.parsers[lang] = Parser(language)
+                module = importlib.import_module(grammar.package)
+                self.parsers[lang] = Parser(Language(getattr(module, grammar.entry)()))
             except ImportError:
-                self._missing_packages.append(pip_name)
+                if grammar.pip_name not in self._missing_packages:
+                    self._missing_packages.append(grammar.pip_name)
             except Exception as exc:
                 print(f"  {EMOJI['warning']} Parser load failed for {lang}: {exc}")
 
@@ -200,174 +206,242 @@ class CodeCompressor:
     # ------------------------------------------------------------------
 
     def compress(self, content: str, file_path: str) -> str:
+        """The map of a file, or its content if it has none: see `map`."""
+        return self.map(content, file_path).text
+
+    def map(self, content: str, file_path: str) -> Compressed:
         """
-        Compress *content* to its structural skeleton.
+        Compress *content* to its map.
 
         Args:
             content:   Raw source code.
             file_path: Original file path (used to detect language).
-
-        Returns:
-            Compressed source, or the original content if compression
-            is not available for this language.
         """
-        ext = Path(file_path).suffix.lower()
-        lang = self._ext_to_lang(ext)
-
-        if not lang:
-            return content
-
-        if lang == "python":
-            return self._compress_python_ast(content)
-
-        if lang in self.parsers:
-            try:
-                return self._compress_treesitter(content, lang)
-            except Exception:
-                # Never crash the assembly — silently return original
-                return content
-
-        return content
-
-    # ------------------------------------------------------------------
-    # Python — stdlib ast (no external dependency)
-    # ------------------------------------------------------------------
-
-    def _compress_python_ast(self, source: str) -> str:
-        """Compress Python source using stdlib ``ast``."""
+        extension = Path(file_path).suffix.lower()
+        lang = self._ext_to_lang(extension)
         try:
-            tree = ast.parse(source)
-        except SyntaxError:
-            return source
+            if lang == "python":
+                return Compressed(_python_map(content))
+            if lang in self.parsers:
+                return self._treesitter_map(content, lang)
+        except SyntaxError as error:
+            line = f" on line {error.lineno}" if error.lineno else ""
+            return Compressed(content, f"syntax error{line}")
+        except Exception as error:  # Never crash the assembly
+            return Compressed(content, f"it could not be parsed ({type(error).__name__})")
+        if lang in GRAMMARS:
+            return Compressed(content, f"needs tree-sitter and {GRAMMARS[lang].pip_name}")
+        return Compressed(content, f"no compression for {lang or extension or 'this sort of file'}")
 
-        lines = source.splitlines(keepends=True)
-        suppressions: List[Tuple[int, int, str]] = []
+    def _treesitter_map(self, content: str, lang: str) -> Compressed:
+        source = content.encode("utf-8")
+        root = self.parsers[lang].parse(source).root_node
+        edits = [_body_edit(node, body, source, GRAMMARS[lang])
+                 for node, body in treesitter_functions(root, GRAMMARS[lang])]
+        return Compressed(_apply(source, edits), partial=root.has_error)
 
-        self._collect_py_suppressions(tree.body, suppressions)
 
-        # Apply replacements from bottom to top to preserve indices
-        suppressions.sort(key=lambda x: x[0], reverse=True)
-        result = list(lines)
-        for start, end, replacement in suppressions:
-            result[start:end] = [replacement]
+def _apply(source: bytes, edits: List[_Edit]) -> str:
+    parts, position = [], 0
+    for start, end, replacement in sorted(edits):
+        parts += [source[position:start], replacement]
+        position = end
+    return b"".join([*parts, source[position:]]).decode("utf-8")
 
-        return "".join(result)
 
-    def _collect_py_suppressions(
-        self,
-        stmts: list,
-        suppressions: List[Tuple[int, int, str]],
-    ) -> None:
-        """Walk statement list and collect body ranges to suppress."""
-        for node in stmts:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self._suppress_py_function(node, suppressions)
-                # Do NOT recurse: nested functions are suppressed with the body
-            elif isinstance(node, ast.ClassDef):
-                # Keep class header; recurse to handle each method individually
-                self._collect_py_suppressions(node.body, suppressions)
+# ----------------------------------------------------------------------
+# Python — stdlib ast (no external dependency)
+# ----------------------------------------------------------------------
 
-    def _suppress_py_function(
-        self,
-        node: ast.FunctionDef,
-        suppressions: List[Tuple[int, int, str]],
-    ) -> None:
-        """Record the line range of a function body (after optional docstring)."""
-        body = node.body
-        first_suppress = 0
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+# What the parser takes for the end of a line. `str.splitlines` knows others: a
+# form feed, U+2028… and shifts all the lines after one of them.
+_LINE_END_RE = re.compile(rb"\r\n|\r|\n")
 
-        # Keep docstring if it is the very first statement
-        if (
-            body
-            and isinstance(body[0], ast.Expr)
-            and isinstance(body[0].value, ast.Constant)
-            and isinstance(body[0].value.value, str)
-        ):
-            first_suppress = 1
 
-        if first_suppress >= len(body):
-            return  # Nothing left to suppress (e.g. body is only a docstring)
+class _Lines:
+    """The lines of a source, as `ast` counts them: from 1, columns in bytes."""
 
-        # ast line numbers are 1-indexed; our list is 0-indexed
-        start = body[first_suppress].lineno - 1      # inclusive, 0-indexed
-        end   = node.end_lineno                       # exclusive, 0-indexed
-        indent = " " * (node.col_offset + 4)
-        suppressions.append((start, end, f"{indent}...\n"))
+    def __init__(self, source: bytes):
+        self.source = source
+        ends = [(m.start(), m.end()) for m in _LINE_END_RE.finditer(source)]
+        self._starts = [0] + [end for _, end in ends]
+        self._ends = [start for start, _ in ends] + [len(source)]
 
-    # ------------------------------------------------------------------
-    # Generic tree-sitter compression
-    # ------------------------------------------------------------------
+    def __len__(self) -> int:
+        return len(self._starts)
 
-    def _compress_treesitter(self, source: str, lang: str) -> str:
-        """Compress source using a loaded tree-sitter parser."""
-        config = LANGUAGE_NODE_CONFIG.get(lang)
-        if not config:
-            return source
+    def __getitem__(self, line: int) -> bytes:
+        return self.source[self.start(line):self.end(line)]
 
-        source_bytes = source.encode("utf-8")
-        tree = self.parsers[lang].parse(source_bytes)
+    def start(self, line: int) -> int:
+        return self._starts[line - 1]
 
-        lines = source.splitlines(keepends=True)
-        suppressions: List[Tuple[int, int, str]] = []
+    def end(self, line: int) -> int:
+        """Without its line break."""
+        return self._ends[line - 1]
 
-        self._collect_ts_suppressions(tree.root_node, config, suppressions)
+    def is_blank_or_comment(self, line: int) -> bool:
+        text = self[line].strip()
+        return not text or text.startswith(b"#")
 
-        suppressions.sort(key=lambda x: x[0], reverse=True)
-        result = list(lines)
-        for start, end, replacement in suppressions:
-            result[start:end] = [replacement]
+    def is_continued(self, first: int, line: int) -> bool:
+        """Whether the statement that starts on the line `first`, a `def`, goes on
+        after `line`, because of a backslash that is not in a comment."""
+        if not self[line].endswith(b"\\"):
+            return False
+        text = "\n".join(self[i].decode("utf-8") for i in range(first, line + 1))
+        tokens = tokenize.generate_tokens(io.StringIO(text + "\nx").readline)
+        return all(token.type != tokenize.NEWLINE for token in tokens if token.start[0] <= line - first + 1)
 
-        return "".join(result)
+    def indent(self, line: int) -> int:
+        text = self[line]
+        return len(text[:len(text) - len(text.lstrip())].replace(b"\f", b"").expandtabs(8))
 
-    def _collect_ts_suppressions(self, node, config, suppressions, depth: int = 0) -> None:
-        """Recursively collect function body ranges to suppress."""
-        for child in node.children:
-            if child.type in config["function_types"]:
-                self._suppress_ts_body(child, config, suppressions)
-                # Do NOT recurse into function body
-            elif child.type in config["class_types"]:
-                # Recurse into class/struct/impl to handle methods individually
-                self._collect_ts_suppressions(child, config, suppressions, depth + 1)
+
+def parse_python(source: str) -> ast.Module:
+    """`ast.parse`, without its warnings: they are about the code of the user."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return ast.parse(source)
+
+
+def python_definitions(tree: ast.AST) -> Iterator[ast.stmt]:
+    """The functions and the classes that are not in a function. Those under an
+    `if` or a `try` are part of what a module offers, too."""
+    nodes = [tree]
+    while nodes:
+        for child in ast.iter_child_nodes(nodes.pop()):
+            if isinstance(child, (*_FUNCTIONS, ast.ClassDef)):
+                yield child
+            if (isinstance(child, (ast.stmt, ast.excepthandler, ast.match_case))
+                    and not isinstance(child, _FUNCTIONS)):
+                nodes.append(child)
+
+
+def _python_map(source: str) -> str:
+    tree = parse_python(source)
+    lines = _Lines(source.encode("utf-8"))
+    edits: List[_Edit] = []
+    for node in python_definitions(tree):
+        if isinstance(node, _FUNCTIONS):
+            docstring = node.body[0] if ast.get_docstring(node, clean=False) is not None else None
+            edits.append(_python_body_edit(node, docstring, lines))
+    return _apply(lines.source, edits)
+
+
+def _python_body_edit(
+        node: ast.FunctionDef, docstring: Optional[ast.Expr], lines: _Lines) -> _Edit:
+    """
+    From the end of the docstring, or of the line of the `def`, to the end of the
+    last line of the body.
+
+    Even if there is nothing but a docstring, `...` is written: the map must not
+    change when the function gets a body. The comments before a docstring stay,
+    since they may give the types: `# type: (int) -> str`.
+    """
+    first = docstring or node.body[0]
+    line = min([first.lineno] + [d.lineno for d in getattr(first, "decorator_list", ())])
+    before = lines.source[lines.start(line):lines.start(first.lineno) + first.col_offset]
+    on_same_line = first.lineno == line and before.strip() != b""
+    # A lone CR or a CRLF is one line break here, and stays one
+    line_break = _LINE_END_RE.search(lines.source)
+    line_break = line_break.group() if line_break else b"\n"
+
+    if docstring is not None:
+        start = lines.start(docstring.end_lineno) + docstring.end_col_offset
+        on_same_line = on_same_line or lines.is_continued(node.lineno, line - 1)
+        replacement = b"; ..." if on_same_line else line_break + before + b"..."
+    elif on_same_line:
+        start = lines.start(line) + first.col_offset
+        replacement = b"..."
+    else:
+        while lines.is_blank_or_comment(line - 1):
+            line -= 1
+        start = lines.start(line)
+        indent = lines[node.lineno][:node.col_offset].replace(b"\f", b"")
+        replacement = indent + b"    ..."
+
+    # The comment after the last statement, then those that are more indented
+    # than the `def`
+    last = node.end_lineno
+    for following in range(last + 1, len(lines) + 1):
+        if not lines.is_blank_or_comment(following):
+            break
+        if lines[following].strip():
+            if lines.indent(following) <= lines.indent(node.lineno):
+                break
+            last = following
+    return start, lines.end(last), replacement
+
+
+# ----------------------------------------------------------------------
+# Other languages — tree-sitter
+# ----------------------------------------------------------------------
+
+def treesitter_functions(root: Any, grammar: Grammar) -> Iterator[Tuple[Any, Any]]:
+    """(node, body) of the functions that are not in the body of another one."""
+    nodes = [root]
+    while nodes:
+        node = nodes.pop()
+        body = _body_of(node, grammar)
+        if body is not None:
+            yield node, body
+        if body is not node:
+            nodes += [child for child in node.children if child != body]
+
+
+def _body_of(node: Any, grammar: Grammar) -> Optional[Any]:
+    where = grammar.functions.get(node.type)
+    if where is None or not node.is_named:
+        return None
+    if where == "":
+        holders = grammar.accessors.get(node.type, frozenset())
+        return None if any(child.type in holders for child in node.children) else node
+    if where == "=>":  # the body is not named: it comes last
+        return node.children[-1]
+    body = node.child_by_field_name(where) or next(
+        (child for child in node.children if child.type == where), None)
+    if body is None and grammar.header and node.children[-1].type == "end":
+        return node.children[-1]  # an empty function
+    return body
+
+
+def _body_edit(node: Any, body: Any, source: bytes, grammar: Grammar) -> _Edit:
+    """The exact extent of a body. The braces stay, or the final "end"."""
+    # Kotlin and C# put the `=` of an expression in the body, or a block in a
+    # node of its own
+    while body != node and len(body.named_children) == 1 and body.children[0].type in ("block",):
+        body = body.children[0]
+
+    if grammar.header:
+        last = (body if body.children and body.children[-1].type in ("end", "}") else node).children[-1]
+        if last.type in ("end", "}"):
+            if last.parent != node or node.type == "lambda":
+                start = body.children[0].end_byte
             else:
-                self._collect_ts_suppressions(child, config, suppressions, depth)
+                start = next(child.end_byte for name in grammar.header
+                             if (child := node.child_by_field_name(name)) is not None)
+            replacement = grammar.block
+            if replacement.endswith("\n"):
+                line = source.rfind(b"\n", 0, node.start_byte) + 1
+                text = source[line:node.start_byte]
+                replacement += text[:len(text) - len(text.lstrip())].decode("utf-8")
+            return start, last.start_byte, replacement.encode("utf-8")
 
-    def _suppress_ts_body(self, func_node, config, suppressions) -> None:
-        """Find the body child of a function node and queue its suppression."""
-        body_node = next(
-            (c for c in func_node.children if c.type == config["body_type"]),
-            None,
-        )
-        if body_node is None:
-            return
+    opening = next((child for child in body.children if child.type == "{"), None)
+    if opening is not None and body.children[-1].type == "}":
+        arrow = next((child for child in body.children if child.type in grammar.arrows), opening)
+        return arrow.end_byte, body.children[-1].start_byte, grammar.block.encode("utf-8")
 
-        # start_point / end_point are (row, col), 0-indexed
-        body_start_row = body_node.start_point[0]
-        body_end_row   = body_node.end_point[0]
-
-        if config["brace_style"]:
-            # { ... } — keep opening and closing braces, replace inner lines
-            if body_end_row <= body_start_row + 1:
-                return  # Already a one-liner brace block, skip
-
-            func_col = func_node.start_point[1]
-            inner_indent = " " * (func_col + 4)
-            # Replace lines strictly between '{' and '}'
-            suppressions.append(
-                (body_start_row + 1, body_end_row, f"{inner_indent}...\n")
-            )
-        else:
-            # Indentation-based (Python via tree-sitter path, future langs)
-            func_col = func_node.start_point[1]
-            indent = " " * (func_col + 4)
-
-            first_suppress_row = body_start_row
-
-            # Skip docstring-like first child (expression_statement)
-            if body_node.child_count > 0:
-                first_child = body_node.children[0]
-                if first_child.type == "expression_statement":
-                    first_suppress_row = first_child.end_point[0] + 1
-
-            end_row = body_end_row + 1
-            if first_suppress_row < end_row:
-                suppressions.append((first_suppress_row, end_row, f"{indent}...\n"))
+    first = body.children[0] if body.children else body
+    if first.type in ("=", "=>"):
+        start = first.end_byte
+    else:
+        before = body.prev_sibling
+        while before is not None and before.is_extra:  # a comment
+            before = before.prev_sibling
+        start = before.end_byte if before is not None else body.start_byte
+    # In Scala, a body without braces goes to the end of the line, and further
+    end = body.start_byte + len(source[body.start_byte:body.end_byte].rstrip())
+    return start, end, f" {grammar.expression}".encode("utf-8")

@@ -122,7 +122,7 @@ Two optional fields, useful when you're the one generating a snapshot
 ## What makes it different
 
 **Modular tree-sitter parsers, not a monolithic dependency.** Optional code
-compression (`--compress`) reduces files to signatures and docstrings only.
+compression (`--compress`) leaves the bodies of the functions out.
 Python is supported out of the box via stdlib `ast` (no extra install).
 Other languages use individual tree-sitter packages, installed via named
 extras instead of one heavy all-languages bundle:
@@ -290,6 +290,23 @@ parser is missing, `compress()` must return the original content without
 raising an exception — never let the assembly crash because of a missing
 parser.
 
+**A map changes only when what the file offers does.** okf-lake makes a new
+version of a document each time its map changes, so the exact extent of a
+body is replaced, comments included, and nothing else. Never work on whole
+lines, and count the lines as the parser does, not with `str.splitlines`. For
+a language other than Python, there is a single rule and a table, `GRAMMARS`:
+the types of node that are functions, and where their body is. After any
+change, run the checks, which take a minute:
+
+```bash
+uv sync --extra dev --extra compress-all
+python .github/scripts/check_maps.py              # standard library, and a sample per language
+python .github/scripts/check_maps.py ../project   # any other code
+```
+
+A new language needs a sample in `tests/data/maps/`, with every sort of
+function it has.
+
 **`_detect_language` (formatters.py): extension first, filename as
 fallback.** Language detection for syntax highlighting first tries the
 extension via `LANGUAGE_MAP`, then falls back to a list of exact filenames
@@ -398,13 +415,11 @@ the fragments. To see what the next entry will look like, use
 
 ## Known limitations — do not oversell
 
-- Compression on complex Python patterns (nested decorators, dataclasses,
-  metaclasses) is not yet covered by dedicated tests. Treat `--compress` as
-  "best-effort" on these cases, not as guaranteed robust, until real-world
-  feedback or tests confirm it.
-- Individual tree-sitter parsers (0.21+ API) are not all equally mature
-  across languages. Do not assume uniform compression quality between
-  Python (ast, reliable) and tree-sitter-based languages.
+- The map of a Python file is checked on the whole standard library. For the
+  other languages, on one sample each: the tree-sitter grammars are not all
+  equally mature, the extras don't fix their versions, and the name of a node
+  may change from one to the next. The map then keeps the body.
+- The functions defined in a function are not in the map, by design.
 - `assemble_modules()`'s two-phase design (assemble each module, then patch
   its frontmatter once the whole batch is known) writes each output file
   twice rather than deferring the write until everything is known — a
