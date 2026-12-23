@@ -22,7 +22,10 @@ from .file_io import (
 from .formatters import MarkdownFormatter
 from .paths import file_key, path_from_here
 from .snapshot import SnapshotReader, frontmatter_int
-from .utils import should_exclude, get_file_extension, count_lines, estimate_tokens, file_sha256, bytes_sha256, warn
+from .utils import (
+    should_exclude, excluding_patterns, get_file_extension, count_lines, estimate_tokens,
+    file_sha256, bytes_sha256, warn,
+)
 
 
 def _display_path(file_path: str) -> str:
@@ -59,6 +62,14 @@ class CodebaseAssembler:
         self._walk_from(os.curdir)
         self._not_used: Dict[str, str] = {}  # {path given: why it is not used}
         self._excluded_names: List[str] = []
+        # {pattern to compare: pattern as given}. An absolute pattern may go
+        # through a link to the project, as $PWD does with /tmp on macOS.
+        self._patterns = {pattern: pattern for pattern in config.exclude_patterns}
+        self._has_absolute_pattern = False
+        for pattern in filter(os.path.isabs, config.exclude_patterns):
+            self._patterns.setdefault(os.path.abspath(path_from_here(pattern)), pattern)
+            self._has_absolute_pattern = True
+        self._used_patterns: Set[str] = set()
 
         # Compression (v4.5) — initialised once so parsers load a single time
         self.compressor = None
@@ -101,7 +112,28 @@ class CodebaseAssembler:
         The directories above it were compared when they were met. Those above
         a path given by the user never are.
         """
-        return should_exclude(path, self.config.exclude_patterns, above=os.path.dirname(path))
+        absolute = os.path.abspath(self._path_from_here(path)) if self._has_absolute_pattern else ""
+        excluding = [self._patterns[pattern] for pattern in excluding_patterns(
+            path, list(self._patterns), above=os.path.dirname(path), absolute=absolute)]
+        self._used_patterns.update(excluding)
+        return excluding[0] if excluding else None
+
+    def unused_patterns(self) -> List[str]:
+        """
+        The patterns given by the user that excluded nothing: a mistake in one
+        lets out what it was meant to keep.
+
+        Not those that another pattern makes useless: with `build` excluded by
+        default, nothing in it is ever compared with `build/*`.
+        """
+        unused: List[str] = []
+        useless: List[str] = []
+        for pattern in self.config.user_patterns:
+            if pattern in self._used_patterns:
+                continue
+            others = [p for p in self.config.exclude_patterns if p != pattern and p not in useless]
+            (useless if should_exclude(pattern, others) else unused).append(pattern)
+        return unused
 
     def _paths_to_walk(self) -> List[str]:
         """The paths given, without those that are missing or excluded. A file
@@ -109,6 +141,8 @@ class CodebaseAssembler:
         paths = []
         for given in self.config.paths:
             path = str(Path(given)) if given else given
+            if path:
+                self._walk_from(path)
             if not os.path.exists(path):
                 self._not_used[given] = "not found"
                 self.stats.missing_paths.append(file_key(path_from_here(path)) if path else '""')
@@ -440,26 +474,37 @@ def assemble_codebase(
         **kwargs
 ) -> str:
     """Main entry point function to assemble a codebase."""
-    from .file_io import write_file_content
+    assembler = _assembler_for(
+        paths=paths, extensions=extensions, exclude_patterns=exclude_patterns,
+        output=output, since=since, **kwargs)
+    content = _assemble_to_file(assembler)
+    _warn_about_patterns(assembler.unused_patterns())
+    return content
 
+
+def _warn_about_patterns(unused: List[str], where: str = "") -> None:
+    for pattern in unused:
+        warn(f'{where}the exclusion pattern "{pattern}" excluded nothing.')
+
+
+def _assembler_for(
+        output: str = "codebase.md", since: Optional[str] = None,
+        exclude_patterns: Optional[List[str]] = None, **kwargs) -> CodebaseAssembler:
     if 'output_file' in kwargs:
         output = kwargs.pop('output_file')
+    return CodebaseAssembler(AssemblerConfig(
+        exclude_patterns=exclude_patterns or [], output_file=output, **kwargs), since=since)
 
-    config = AssemblerConfig(
-        paths=paths, extensions=extensions,
-        exclude_patterns=exclude_patterns or [],
-        output_file=output, **kwargs
-    )
 
-    assembler = CodebaseAssembler(config, since=since)
+def _assemble_to_file(assembler: CodebaseAssembler) -> str:
+    from .file_io import write_file_content
+
+    config = assembler.config
     content = assembler.assemble()
-
-    if not write_file_content(output, content):
-        raise OSError(f"Failed to write output file: {output}")
-
+    if not write_file_content(config.output_file, content):
+        raise OSError(f"Failed to write output file: {config.output_file}")
     if config.show_progress:
-        print(f"\n{EMOJI['floppy']} Saved: {output}\n")
-
+        print(f"\n{EMOJI['floppy']} Saved: {config.output_file}\n")
     return content
 
 
@@ -516,10 +561,13 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
     # every module that made it through phase 1 — the raw material phase 2
     # needs to build each other module's `siblings` entry.
     batch_info: Dict[str, dict] = {}
+    # Patterns of the root that excluded nothing in any module so far
+    unused: Optional[List[str]] = None
 
     # --- Phase 1: assemble every module -------------------------------
     for name, module_config in resolved.items():
         module_config = dict(module_config)  # don't mutate the resolved dict
+        assembler = None
         try:
             paths = module_config.pop("paths")
             # assemble_codebase() only warns about a missing path if another
@@ -528,19 +576,12 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
             missing = [p for p in paths if not Path(p).exists()]
             if missing:
                 raise FileNotFoundError(f"path(s) not found: {', '.join(missing)}")
-            extensions = module_config.pop("extensions")
-            exclude_patterns = module_config.pop("exclude_patterns", None)
             output = module_config.pop("output")
             depends_on = module_config.pop("depends_on", [])
             description = module_config.get("description")
 
-            assemble_codebase(
-                paths=paths,
-                extensions=extensions,
-                exclude_patterns=exclude_patterns,
-                output=output,
-                **module_config,
-            )
+            assembler = _assembler_for(paths=paths, output=output, **module_config)
+            _assemble_to_file(assembler)
 
             written = Path(output).read_text(encoding='utf-8')
             total_files = frontmatter_int(written, "files") or 0
@@ -556,6 +597,13 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
             }
         except Exception as e:
             failed[name] = str(e)
+        if assembler is not None:
+            if "exclude_patterns" in config_data["modules"][name]:
+                _warn_about_patterns(assembler.unused_patterns(), f'module "{name}": ')
+            else:
+                unused = [pattern for pattern in assembler.unused_patterns()
+                          if unused is None or pattern in unused]
+    _warn_about_patterns(unused or [])
 
     # --- Phase 2: patch every successful module's frontmatter ----------
     # One shared timestamp for the whole batch (§9) — computed once, not

@@ -40,7 +40,8 @@ text. `assemble_modules()` takes the same config as a `dict` and returns the sam
 
 Every root key is each module's default, except `modules`, `paths`, `output` and `depends_on`. A key set in a module
 **replaces** the root value entirely. Nothing is merged, lists included: a module that needs the root's
-`exclude_patterns` plus its own must repeat them. One rule for every key.
+`exclude_patterns` plus its own must repeat them. One rule for every key. A pattern of the root that excludes nothing is
+only reported if no module needs it.
 
 `extensions` must be set at the root or in the module. A module without any is an error.
 

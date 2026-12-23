@@ -306,8 +306,11 @@ with what is above them.** `_excluded_by` (core.py) is the only place that
 decides, for the assembly, `--since` and the READMEs. A pattern without `/`
 is compared with the name of each file or directory met in the walk: a
 project in `/home/me/build/` used to give an empty snapshot. A pattern with
-`/` is compared with the whole path, so don't make the path relative first:
-an absolute pattern would let through what it excludes.
+`/` is compared with the whole path, component by component
+(`excluding_patterns`, utils.py), so don't make the path relative first: an
+absolute pattern would let through what it excludes. A pattern given by the
+user that excluded nothing is reported (`unused_patterns`): a mistake in one
+sends to an LLM what was meant to stay private.
 
 **No empty snapshot.** `assemble()` raises if there is no file to assemble,
 and says why (`_why_nothing`). An empty delta is a result.

@@ -5,14 +5,16 @@ This module provides helper functions for path normalization,
 string formatting, clipboard operations, and other common tasks.
 """
 
+import os
 import re
 import fnmatch
 import hashlib
 import subprocess
 import sys
 import platform
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 from .constants import CHARS_PER_TOKEN
 
@@ -58,20 +60,31 @@ def slugify_path(path: str) -> str:
     return re.sub(r'[^a-zA-Z0-9]', '_', path).lower()
 
 
-def should_exclude(path: str, exclude_patterns: List[str], above: str = "") -> Optional[str]:
+def should_exclude(path: str, exclude_patterns: List[str], above: str = "",
+                   absolute: str = "") -> Optional[str]:
+    """The first pattern that excludes a path, or None: see `excluding_patterns`."""
+    return next(excluding_patterns(path, exclude_patterns, above, absolute), None)
+
+
+def excluding_patterns(path: str, exclude_patterns: List[str], above: str = "",
+                       absolute: str = "") -> Iterator[str]:
     """
-    The pattern that excludes a path, or None.
+    The patterns that exclude a path.
 
     A pattern without "/" (`build`, `*.egg`) is compared with each component
     of the path, except those of `above`, the directory it is in: what is above
-    the project (`/home/me/build/project`) says nothing about its files. A
-    pattern with "/" (`src/generated`) is compared with the whole path.
+    the project (`/home/me/build/project`) says nothing about its files.
+
+    A pattern with "/" (`src/generated`, `src/*/keys.py`, `**/secret/*`) is
+    compared with the whole path, component by component, and may match any part
+    of it. If the pattern is absolute, it is also compared with the `absolute`
+    path, from its root.
     """
     def names(p: str) -> List[str]:
         # "." and ".." are not names: `.*` doesn't exclude the current directory
         return [part for part in normalize_path(p).split("/") if part not in ("", ".", "..")]
 
-    path_norm = normalize_path(path)
+    whole_path, absolute_path = normalize_path(path) + "/", normalize_path(absolute) + "/"
     path_parts = names(path)[len(names(above)):]
 
     for pattern in exclude_patterns:
@@ -81,21 +94,35 @@ def should_exclude(path: str, exclude_patterns: List[str], above: str = "") -> O
         clean_pattern = pattern.lower().rstrip("/")
 
         if "/" in clean_pattern or "\\" in clean_pattern:
-            pattern_norm = normalize_path(clean_pattern)
-            if ("/" + pattern_norm + "/") in ("/" + path_norm + "/"):
-                return pattern
+            regex = _path_pattern_re(normalize_path(clean_pattern))
+            if regex.search(whole_path) or absolute and os.path.isabs(pattern) and (
+                    regex.search(absolute_path)):
+                yield pattern
             continue
 
         for part in path_parts:
-            if part == clean_pattern:
-                return pattern
-            if "*" in clean_pattern or "?" in clean_pattern:
-                if fnmatch.fnmatch(part, clean_pattern):
-                    return pattern
-            if clean_pattern.startswith(".") and part.endswith(clean_pattern):
-                return pattern
+            if (part == clean_pattern
+                    or ("*" in clean_pattern or "?" in clean_pattern)
+                    and fnmatch.fnmatch(part, clean_pattern)
+                    or clean_pattern.startswith(".") and part.endswith(clean_pattern)):
+                yield pattern
+                break
 
-    return None
+
+@lru_cache(maxsize=None)
+def _path_pattern_re(pattern: str) -> "re.Pattern[str]":
+    """
+    For a pattern with "/", to search in a path followed by "/". `*` and `?`
+    stand for characters of a single component, `**` for any number of
+    components. The other characters are themselves: "[...slug]" is a name.
+    """
+    wildcards = {"*": "[^/]*", "?": "[^/]"}
+    regex = ""
+    for component in pattern.strip("/").split("/"):
+        regex += "(?:[^/]+/)*" if component == "**" else "".join(
+            wildcards.get(char) or re.escape(char) for char in component) + "/"
+    # "/x" is a path from the root, "x/y" any part of a path
+    return re.compile((r"\A/" if pattern.startswith("/") else r"(?:\A|/)") + regex)
 
 
 def estimate_tokens(text: str) -> int:

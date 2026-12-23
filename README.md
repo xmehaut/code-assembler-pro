@@ -175,13 +175,25 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--description` | Free-text description embedded in the frontmatter |
 | `--config` / `-c` | Load a JSON configuration file |
 | `--save-config` | Save the current CLI flags to a JSON file (no wizard needed) |
-| `--exclude` / `-x` | Patterns to exclude (added to defaults). Without `/` (`build`, `*.egg`): the names in the paths given, never the directories above. With `/` (`src/generated`): the whole path |
+| `--exclude` / `-x` | Patterns to exclude (added to defaults): see *Exclusion patterns* below |
 | `--show-excludes` | Print the full list of default exclusion patterns |
 | `--no-recursive` | Disable recursion into subdirectories (default: recursive) |
 | `--no-readmes` | Disable automatic README inclusion for folder context |
 | `--no-default-excludes` | Disable the built-in exclusion patterns entirely |
 | `--max-size` | Maximum file size in MB (default: 10.0) |
 | `--version` | Show version and exit |
+
+#### Exclusion patterns
+
+| Pattern | What it excludes |
+|---|---|
+| `build`, `*.egg` (no `/`) | Every file or directory of that name, in the paths given |
+| `src/generated`, `tests/*/data` (with `/`) | The path, wherever it is found in the path of a file. `*` and `?` stand for characters of one name, `**` for any number of directories: `**/secret/*`, `src/**/keys.py` |
+| `/home/me/app/src/secret` (absolute) | That path only, however the paths to assemble are given |
+
+- Case is ignored. `[` and `]` are ordinary characters in a pattern with `/`: `app/[slug]/*`.
+- **A pattern without `/` only looks at the last name of each path given, and at what is inside.** So `code-assembler venv/lib` does assemble the files of `venv/lib`, although `venv` is excluded by default. And a file given by its own path is never excluded.
+- **If one of your patterns excludes nothing, a warning names it.** Check it before you share the snapshot.
 
 ---
 

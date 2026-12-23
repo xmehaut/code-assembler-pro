@@ -59,6 +59,9 @@ class AssemblerConfig:
     compress: bool = False
     compress_level: str = "signatures"  # "signatures" | "docstrings_only"
 
+    # `exclude_patterns` without the default ones, which come with every project
+    user_patterns: List[str] = field(init=False, default_factory=list)
+
     def __post_init__(self):
         """Validate and normalize configuration after initialization."""
         if not self.paths:
@@ -94,6 +97,9 @@ class AssemblerConfig:
                 normalized_ext.append(f'.{ext}')
 
         self.extensions = normalized_ext
+
+        self.user_patterns = [pattern for pattern in dict.fromkeys(self.exclude_patterns)
+                              if pattern and pattern not in DEFAULT_EXCLUDE_PATTERNS]
 
         # Add default excludes if requested
         if self.use_default_excludes:
