@@ -21,6 +21,10 @@ except Exception:
 # rebuild instructions without depending on network access to resolve them.
 REPO_URL = "https://github.com/xmehaut/code-assembler-pro"
 
+# First version that can rebuild the snapshots made by this one. To be raised
+# with any change of their format that an older version would misread.
+REBUILD_VERSION = "4.8"
+
 # Language mapping for syntax highlighting
 LANGUAGE_MAP: Dict[str, str] = {
     # Programming languages

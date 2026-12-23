@@ -651,16 +651,14 @@ class TestSinceSameMinute(unittest.TestCase):
 
     @staticmethod
     def _metadata(snapshot: Path) -> dict:
-        import re
-        content = snapshot.read_text(encoding="utf-8")
-        blocks = re.findall(r"<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->", content, re.DOTALL)
-        return json.loads(blocks[-1])
+        from code_assembler.snapshot import find_metadata
+        return find_metadata(snapshot.read_text(encoding="utf-8"))[1]
 
     def _make_4_7_snapshot(self, snapshot: Path, generated_at) -> None:
         """Rewrite a snapshot's metadata block as 4.7.1 wrote it: no
         `hashes`, minute dates under `files`, `generated_at` to the second
         (or absent, if `generated_at` is None)."""
-        import re
+        from code_assembler.snapshot import find_metadata
         content = snapshot.read_text(encoding="utf-8")
         meta = self._metadata(snapshot)
         meta.pop("hashes")
@@ -669,7 +667,7 @@ class TestSinceSameMinute(unittest.TestCase):
             meta.pop("generated_at")
         else:
             meta["generated_at"] = generated_at
-        head = content[:content.rindex("<!-- CODE_ASSEMBLER_METADATA")]
+        head = content[:find_metadata(content)[0]]
         snapshot.write_text(
             head + "<!-- CODE_ASSEMBLER_METADATA\n" + json.dumps(meta, indent=2) + "\n-->",
             encoding="utf-8",

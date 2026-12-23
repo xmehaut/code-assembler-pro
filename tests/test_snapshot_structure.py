@@ -12,6 +12,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -141,6 +142,7 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
             "### `p/src/app.py`", "### `p/src/app.py`\n\n```python\nEXAMPLE\n```",
             "## `p/guide.md`\n```\nEXAMPLE\n```", "### `p/src/util.py`\n\n```python",
             "<!-- CODE_ASSEMBLER_METADATA -->",
+            "<!-- CODE_ASSEMBLER_METADATA below: only code-assembler 4.8 or later can rebuild this snapshot-->",
             '<!-- CODE_ASSEMBLER_METADATA\n{"files": {"p/src/app.py": "x"}}\n-->',
         ]
         names = ["guide.md", "notes.md", "README.md", "pkg/README.md", "pkg/mod.py",
@@ -321,6 +323,41 @@ class TestEditedSnapshots(SnapshotTestCase):
         self.assertIn("1 file(s) differ from the ones assembled", out.getvalue())
         self.assertIn("- p/b.py", out.getvalue())
         self.assertNotIn("- p/a.py", out.getvalue())
+
+
+class TestOlderVersions(SnapshotTestCase):
+    """4.7.1 wrote a file with the beginning of the next one at its end, when
+    the latter has a longer fence, and said nothing (AUD-022)."""
+
+    FILES = {"a.py": "A = 1\n", "guide.md": GUIDE, "src/app.py": APP,
+             "doc.md": "The block is `<!-- CODE_ASSEMBLER_METADATA -->`.\n"}
+
+    def test_an_older_version_refuses_the_snapshot(self):
+        snapshot = self._assemble(self.FILES)
+        # From 4.4.0 to 4.7.1: the first match, or the last since 4.6.1
+        matches = re.findall(r"<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->", snapshot, re.DOTALL)
+        self.assertTrue(matches)
+        for match in matches:
+            with self.assertRaises(ValueError):
+                json.loads(match)
+
+    def test_the_line_for_older_versions_is_not_part_of_the_document(self):
+        snapshot = self._assemble(self.FILES)
+        guard = "<!-- CODE_ASSEMBLER_METADATA below: only code-assembler 4.8 or later can rebuild this snapshot-->\n"
+        self.assertIn(guard + "<!-- CODE_ASSEMBLER_METADATA\n{", snapshot)
+        # The end of the last file must be as clear with it as without it
+        edited = snapshot.replace(APP, APP + "EDITED = True\n", 1)
+        for text in (edited, edited.replace(guard, ""), edited.replace("snapshot-->", "snapshot -->")):
+            rebuilt, messages, differing = self._rebuild(text)
+            self.assertEqual(rebuilt, {**self.FILES, "src/app.py": APP + "EDITED = True\n"})
+            self.assertEqual((messages, differing), ([], ["p/src/app.py"]))
+
+    def test_the_frontmatter_asks_for_a_version_that_can_rebuild(self):
+        """`pip install code-assembler-pro` leaves an old version in place."""
+        import yaml
+        frontmatter = yaml.safe_load(self._assemble(self.FILES).split("---\n")[1])
+        self.assertTrue(frontmatter["rebuild"].startswith(
+            'pip install "code-assembler-pro>=4.8" && code-assembler --rebuild '))
 
 
 class TestSinceAndMetadata(SnapshotTestCase):

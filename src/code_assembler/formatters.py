@@ -14,9 +14,9 @@ from typing import List, Dict, Any, Optional
 from jinja2 import Environment, FileSystemLoader
 
 from .config import FileEntry, CodebaseStats, AssemblerConfig
-from .constants import LANGUAGE_MAP, EMOJI, __version__, REPO_URL
+from .constants import LANGUAGE_MAP, EMOJI, REBUILD_VERSION, REPO_URL, __version__
 from .paths import file_key
-from .snapshot import fence_for
+from .snapshot import GUARD, fence_for
 from .utils import slugify_path, format_file_size, format_number, file_sha256
 
 
@@ -252,6 +252,7 @@ class MarkdownFormatter:
             ]
         data = {
             "repo_url": REPO_URL,
+            "rebuild_version": REBUILD_VERSION,
             "now_iso": generated_at or datetime.now().isoformat(timespec="seconds"),
             "total_files": total_files,
             "estimated_tokens": estimated_tokens,
@@ -315,4 +316,5 @@ class MarkdownFormatter:
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers
         # indent=2 makes it readable for debugging in raw text mode
-        return f"\n\n<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata, indent=2)}\n-->"
+        block = f"<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata, indent=2)}\n-->"
+        return f"\n\n{GUARD}\n{block}"

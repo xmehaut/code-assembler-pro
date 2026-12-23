@@ -22,7 +22,19 @@ from functools import lru_cache
 from itertools import accumulate, chain, islice
 from typing import Any, Callable, Container, Dict, Iterable, List, Optional, Set, Tuple
 
+from .constants import REBUILD_VERSION
+
 _METADATA_MARKER = "<!-- CODE_ASSEMBLER_METADATA"
+
+# Line written just before the metadata block, for the versions that would damage
+# a snapshot made by this one: 4.7.1 doesn't see the end of a file before one with
+# a longer fence, and writes both together. They look for the marker, then for the
+# next "-->" that follows a space or a line break. This line has none, so what they
+# read is not JSON, and they refuse the snapshot. Before the block and not after:
+# the last marker is still the one of the block, for whoever looks for it.
+GUARD = (f"{_METADATA_MARKER} below: only code-assembler {REBUILD_VERSION} or later can rebuild "
+         "this snapshot-->")
+_GUARD_RE = re.compile(re.escape(_METADATA_MARKER) + r" below:[^\n]*-->\s*")
 _SPACE_RE = re.compile(r"\s*")
 
 _FENCE_IN_CONTENT_RE = re.compile(r"^[ \t]*(`{3,})", re.MULTILINE)
@@ -63,7 +75,9 @@ def has_metadata_marker(text: str) -> bool:
 
 def find_metadata(text: str) -> Optional[Tuple[int, Dict[str, Any]]]:
     """
-    Position and content of the metadata block of a snapshot, or None.
+    Content of the metadata block of a snapshot, and the position where the
+    document ends: the one of the block, or of the line before it (`GUARD`).
+    None if there is no such block.
 
     It is the last one, but not always the last marker: an LLM may mention it
     after the document it gives back. So markers are tried from the end, until
@@ -82,6 +96,9 @@ def find_metadata(text: str) -> Optional[Tuple[int, Dict[str, Any]]]:
         except (ValueError, RecursionError):
             continue
         if isinstance(data, dict) and isinstance(data.get("files"), dict):
+            guard = text.rfind(_METADATA_MARKER, 0, start)
+            if guard != -1 and _GUARD_RE.fullmatch(text, guard, start):
+                start = guard
             return start, data
     return None
 

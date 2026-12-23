@@ -30,8 +30,8 @@ a large document:
 ---
 type: source-bundle
 generator: code-assembler-pro
-generator_version: "4.7.0"
-rebuild: "pip install code-assembler-pro && code-assembler --rebuild <this-file> --output-dir <dir>"
+generator_version: "4.8.0"
+rebuild: 'pip install "code-assembler-pro>=4.8" && code-assembler --rebuild <this-file> --output-dir <dir>'
 ...
 ---
 ```
@@ -241,6 +241,11 @@ tool's own markers in prose):
   example in a README shown for context, which is not fenced. Nothing in the
   document tells one from the other, so the assembly reads its own document
   and records these examples (`quoted`, in the metadata).
+- An older version may misread a snapshot and write a damaged file, without a
+  word. The line before the metadata block (`GUARD`) makes those up to 4.7.1
+  refuse it. A version can't read what comes after it: if you change the
+  format, raise `REBUILD_VERSION`, and make sure that the versions in between
+  refuse the new snapshots.
 - The truncation-warning check used to do a bare `"[TRUNCATED]" in content`
   substring search. `core.py`, `rebuilder.py`, and the test suite all
   legitimately contain that string without ever being truncated. Now

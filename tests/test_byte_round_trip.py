@@ -12,7 +12,6 @@ it can't carry goes to the `formats` key of the metadata block.
 import codecs
 import json
 import os
-import re
 import shutil
 import sys
 import tempfile
@@ -27,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from code_assembler.core import CodebaseAssembler
 from code_assembler.config import AssemblerConfig
 from code_assembler.rebuilder import CodebaseRebuilder
+from code_assembler.snapshot import find_metadata
 
 FRENCH = (
     "# Calcule la période : début, fin, durée écoulée depuis l'année précédente.\n"
@@ -73,9 +73,7 @@ class RoundTripTestCase(unittest.TestCase):
 
     @staticmethod
     def _metadata(snapshot):
-        text = snapshot.read_text(encoding="utf-8")
-        return json.loads(re.findall(
-            r"<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->", text, re.DOTALL)[-1])
+        return find_metadata(snapshot.read_text(encoding="utf-8"))[1]
 
     @staticmethod
     def _edit(snapshot, old, new):
@@ -454,7 +452,7 @@ class TestSnapshotsWithoutFormats(RoundTripTestCase):
         meta = self._metadata(snapshot)
         del meta["formats"], meta["hashes"]
         text = snapshot.read_text(encoding="utf-8")
-        head = text[:text.rindex("<!-- CODE_ASSEMBLER_METADATA")]
+        head = text[:find_metadata(text)[0]]
         snapshot.write_text(
             f"{head}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(meta)}\n-->", encoding="utf-8")
 
