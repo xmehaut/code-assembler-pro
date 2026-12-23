@@ -53,6 +53,7 @@ class CodebaseAssembler:
         self.content_buffer: List[str] = []
         self.formatter = MarkdownFormatter()
         self._seen: Set[str] = set()
+        self._walk_from(os.curdir)
 
         # Compression (v4.5) — initialised once so parsers load a single time
         self.compressor = None
@@ -60,13 +61,30 @@ class CodebaseAssembler:
             from .compressor import CodeCompressor
             self.compressor = CodeCompressor(config.extensions)
 
+    def _walk_from(self, path: str) -> None:
+        """
+        Start from one of the paths given. The walk keeps the paths as they
+        are given, since the exclusion patterns are compared with them: with an
+        absolute path, a pattern may be absolute too. For anything else, see
+        `_path_from_here`.
+        """
+        self._given, self._from_here = path, path_from_here(path)
+
+    def _path_from_here(self, path: str) -> str:
+        """The path of a file or directory met in the walk, relative to the
+        current directory if it is in it: see `paths.path_from_here`."""
+        return os.path.join(self._from_here, os.path.relpath(path, self._given))
+
+    def _key(self, path: str) -> str:
+        return file_key(self._path_from_here(path))
+
     def _is_new(self, path: str) -> bool:
         """
         Whether a file or directory is met for the first time: with `. src`,
         src/ is met twice. A file has one place in a snapshot. Given twice, an
         LLM may edit one copy only, and `--rebuild` can't tell which is right.
         """
-        key = os.path.normcase(file_key(path))
+        key = os.path.normcase(self._key(path))
         if key in self._seen:
             return False
         self._seen.add(key)
@@ -75,12 +93,13 @@ class CodebaseAssembler:
     def _collect_all_files(self) -> Set[str]:
         """Collect all candidate files without processing them."""
         result: Set[str] = set()
-        for path in map(path_from_here, self.config.paths):
+        for path in self.config.paths:
             if not os.path.exists(path):
                 continue
+            self._walk_from(path)
             if os.path.isfile(path):
                 if self._matches_file(Path(path)):
-                    result.add(os.path.abspath(path))
+                    result.add(os.path.abspath(self._path_from_here(path)))
             elif os.path.isdir(path):
                 self._collect_dir(path, result)
         return result
@@ -95,7 +114,7 @@ class CodebaseAssembler:
                 if should_exclude(str(item), self.config.exclude_patterns):
                     continue
                 if item.is_file() and self._matches_file(item):
-                    result.add(os.path.abspath(str(item)))
+                    result.add(os.path.abspath(self._path_from_here(str(item))))
                 elif item.is_dir() and self.config.recursive:
                     self._collect_dir(str(item), result)
         except PermissionError:
@@ -116,11 +135,12 @@ class CodebaseAssembler:
         Handles large files by truncating them if configured.
         When compression is active, reduces content to signatures + docstrings.
         """
-        if self.since_filter is not None and os.path.abspath(file_path) not in self.since_filter:
+        if (self.since_filter is not None
+                and os.path.abspath(self._path_from_here(file_path)) not in self.since_filter):
             return False
         if not self._is_new(file_path):
             return False
-        key = file_key(file_path)
+        key = self._key(file_path)
 
         try:
             # The hash must be the one of the content that goes in the
@@ -202,7 +222,7 @@ class CodebaseAssembler:
         encoding = source.format.get("encoding", "utf-8")
         if doubt:
             warn(f"{_display_path(file_path)}: {doubt}.")
-            self.stats.doubt_file(file_key(file_path), doubt)
+            self.stats.doubt_file(self._key(file_path), doubt)
         elif not encoding.startswith("utf-8"):
             warn(f"{_display_path(file_path)}: not UTF-8, read as {encoding}, as the file says.")
 
@@ -253,7 +273,7 @@ class CodebaseAssembler:
                     self.toc_entries.append(FileEntry(path=str(item), type='dir', depth=depth))
                     self.process_directory(str(item), depth + 1)
         except PermissionError:
-            self.stats.skip_file(file_key(str(current_path)), "permission denied")
+            self.stats.skip_file(self._key(str(current_path)), "permission denied")
 
     def assemble(self) -> str:
         """Assemble the complete codebase into a single Markdown string."""
@@ -279,9 +299,10 @@ class CodebaseAssembler:
             compress_info = f" (compress={self.config.compress_level})" if self.config.compress else ""
             print(f"\n{EMOJI['rocket']} Starting assembly{compress_info}...\n")
 
-        for path in map(path_from_here, self.config.paths):
+        for path in self.config.paths:
             if not os.path.exists(path):
                 continue
+            self._walk_from(path)
             if os.path.isfile(path):
                 if self._matches_file(Path(path)):
                     self.process_file(path)

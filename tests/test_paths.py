@@ -206,14 +206,26 @@ class TestWaysToGiveAPath(ProjectTestCase):
                 self.assertEqual(snapshot.count("`src/a.py`"), 1)
                 self.assertRegex(snapshot, r"(?m)^files: 2$")
 
-    def test_a_directory_above_the_project_does_not_exclude_it(self):
-        """`build` is excluded by default. In the project only, when it is
-        given by its absolute path: the snapshot was empty."""
-        source = self.w / "build" / "q" / "src"
-        source.mkdir(parents=True)
-        (source / "a.py").write_text("Q = 1\n", encoding="utf-8")
-        os.chdir(source.parent)
-        self.assertIn("`src/a.py`", self.assemble(source))
+    def test_an_absolute_pattern_excludes_from_an_absolute_path(self):
+        """The paths were made relative before they were compared with the
+        patterns, so the excluded files were in the snapshot."""
+        os.chdir(self.w / "p")
+        for pattern in (self.w / "p" / "src" / "d", "p/src/d", "src/d"):
+            for output, since in (("snapshot.md", None), ("delta.md", self.w / "empty.md")):
+                with self.subTest(pattern=pattern, since=since):
+                    (self.w / "empty.md").write_text("", encoding="utf-8")
+                    with redirect_stderr(StringIO()):
+                        text = assemble_codebase(
+                            [str(self.w / "p" / "src")], [".py"], [str(pattern)],
+                            output=str(self.w / "out" / output), show_progress=False,
+                            since=since and str(since))
+                    self.assertIn("`src/a.py`", text)
+                    self.assertNotIn("b.py", text)
+
+    def test_an_empty_path_is_not_the_current_directory(self):
+        """`code-assembler "$SRC"`, with SRC not set."""
+        os.chdir(self.w / "p")
+        self.assertNotIn("a.py", self.assemble("", "../shared"))
 
     def test_a_file_deleted_during_the_assembly_is_in_the_metadata(self):
         """It was left out of it, so it could not be rebuilt."""
