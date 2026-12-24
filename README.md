@@ -429,11 +429,11 @@ code-assembler --config monorepo.json
   file name, description, and token count — so an agent can decide what
   else to open without opening it first:
   ```yaml
-  module: api
-  depends_on: [shared]
+  module: "api"
+  depends_on: ["shared"]
   siblings:
-    - { module: frontend, file: codebase_frontend.md, description: "React SPA consuming the API", tokens: 42000 }
-    - { module: shared,   file: codebase_shared.md,   description: "",                             tokens: 8500 }
+    - { module: "frontend", file: "codebase_frontend.md", description: "React SPA consuming the API", tokens: 42000 }
+    - { module: "shared",   file: "codebase_shared.md",   description: "",                             tokens: 8500 }
   ```
 - One bad module (bad path, permission error) doesn't abort the batch — the
   rest still get built, the failure is reported, and the exit code is 1:
