@@ -86,7 +86,7 @@ Consolidate your code and copy it directly to your clipboard:
 ```bash
 code-assembler . --ext py md --exclude codebase.md --clip
 ```
-`--exclude codebase.md` keeps the previous snapshot out of the next one. The first time, there is none yet, and a warning says so.
+`--exclude codebase.md` keeps the previous snapshot out of the next one. The first time, there is none yet, and a warning says so. If you assemble `.md` files and keep snapshots and deltas, write them in a folder of their own and exclude it, so that none ends up in the next one: `code-assembler . --ext py md --exclude snapshots --output snapshots/delta.md --since snapshots/codebase.md`. The folder must exist.
 
 ### 2. Iterative Update (The "Token-Saver" Workflow)
 Only send what changed since your last assembly:
@@ -131,6 +131,8 @@ In a snapshot made by 4.7 or earlier, neither new files, nor these blocks, nor a
 **Rebuild a snapshot with the version that made it, or a later one.** 4.7.1 and earlier refuse the snapshots made since 4.8 ("No valid metadata found").
 
 A file that isn't UTF-8 also comes back intact if unmodified. It is read in the encoding it declares (`# -*- coding: … -*-`, `<?xml encoding="…"?>`), or else in a guessed one, and then some characters may be wrong in the snapshot. In a UTF-8 file with a few invalid bytes, those are shown as `�`. If its bytes couldn't be restored, a file is left out. The *Stats* section of the snapshot names all of these files, and the ones left out for another reason, such as their size.
+
+What a snapshot holds, and how to read one without this tool: [the snapshot format](https://github.com/xmehaut/code-assembler-pro/blob/main/docs/SNAPSHOT_FORMAT.md).
 
 ### 4. Compress a Dependency (The "Skeleton" Workflow)
 Generate a lightweight snapshot of a third-party package — full structure, minimal tokens:

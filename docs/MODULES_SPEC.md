@@ -3,7 +3,7 @@
 > **Reconstructed in December 2026.** The original document was never committed and is lost. This version was rebuilt
 > from the v4.7.1 code (`55ec53a`), its tests, `AGENTS.md`, `README.md` and the 4.7.0 changelog entry. Section numbers
 > match the existing references in the code and tests. Titles and wording are new, and so is anything the sources do
-> not state. §13 lists where v4.7.1 behaves in a way this document does not endorse.
+> not state. It describes the behaviour of 4.9.0.
 
 ## 1. Purpose
 
@@ -13,7 +13,8 @@ snapshot says which others exist, so that an agent can choose what to open next 
 ## 2. Configuration
 
 `modules` is a root-level key of the JSON config. There is no CLI flag: it describes a structure, not a one-shot
-command. Its value is a non-empty object of `{name: module config}`.
+command. Its value is a non-empty object of `{name: module config}`. `output_file` is another name for `output`, at the
+root and in a module; with both, `output` wins.
 
 ```json
 {
@@ -58,6 +59,9 @@ A module's own `output` is used as is. Otherwise the name is derived from the ro
 
 A module name must not contain `/` or `\`, because it becomes part of a file name.
 
+The directory of an output is not created: a module whose `output` is in a missing directory fails, as does one whose
+`output` ends with `/`, which names a directory and not a file.
+
 Two modules that would write the same file are an error. The files are compared, not their names (`./same.md` is
 `same.md`), and case is ignored on every system.
 
@@ -85,7 +89,9 @@ Each file gets the usual frontmatter plus three fields, which are absent outside
 | `depends_on` | its list, `[]` if none |
 | `siblings` | every other module that was assembled, `[]` if none |
 
-A `siblings` entry has `module`, `file` (file name without directory), `description` (`""` if none) and `tokens`.
+A `siblings` entry has `module`, `file` (the path of its file **from the directory of this one**, with `/`: the file
+name alone when both are in the same directory), `description` (`""` if none) and `tokens`. Names, paths and
+descriptions are written as quoted YAML strings: a module called `yes`, `123` or `a: x` stays that string.
 A module that failed is not a sibling, but may still be named in another's `depends_on`.
 
 ## 8. Out of scope
@@ -96,7 +102,8 @@ A module that failed is not a sibling, but may still be named in another's `depe
 
 ## 9. Batch consistency
 
-All files of a batch share one `generated_at`, and every `siblings` list is computed from the same complete batch.
+All files of a batch share the `generated_at` of their frontmatter, and every `siblings` list is computed from the same
+complete batch. The date in the header of the document and the one in the metadata block are each module's own.
 
 **Implementation note.** This takes two phases. Phase 1 assembles and writes each module with an ordinary
 frontmatter. Phase 2, once every module has been attempted, rewrites only the frontmatter of each successful file.
@@ -104,7 +111,9 @@ Each file is therefore written twice. The body is not changed by phase 2.
 
 ## 10. Errors
 
-**Configuration errors** (§2, §3, §4, §6) raise `ValueError` before any file is written.
+**Configuration errors** (§2, §3, §4, §6) raise `ValueError` before any file is written. So do, in any module: a key
+that does not exist, a value of the wrong type, a module without `extensions`, and a compression level that does not
+exist.
 
 **Runtime failures** (missing path, permission error) concern one module. It is reported and the others are still
 assembled. In a batch, a path that does not exist is a failure, whereas `assemble_codebase()` alone only warns about it
@@ -117,25 +126,13 @@ previous run is left as it is. The command then exits with code 1, even if other
 
 ## 11. What a `modules` config refuses
 
-- `--since`: there is no single snapshot to compare N outputs with.
+- `--since`, and a `since` key in the config: there is no single snapshot to compare N outputs with.
 - CLI overrides, that is, paths and any option that changes a key of the config (`--exclude`, `--ext`, `--output`,
   `--compress`, `--description`…): there is no single module to apply them to. Set the key in the JSON.
-- `--clip`: there is no single text to copy.
+- `--clip`: there is no single text to copy. It is refused before anything is assembled.
 
 They are refused with a message, never guessed at. `--rebuild` works on each output file, as on any snapshot.
 
 ## 12. Backward compatibility
 
 A run without `modules` and without `description` has the same frontmatter fields as before 4.7.0.
-
-## 13. Known gaps in v4.7.1
-
-Observed by running v4.7.1. Remove each line when it is settled.
-
-1. Module names are not quoted in the frontmatter: `a: x` gives invalid YAML, `yes` is read as a boolean and `123` as
-   a number.
-2. `output_file`, accepted at the root as an alias of `output`, is not converted inside a module: the file is
-   written, but the module is reported as failed.
-3. An unknown key is only reported when its module is assembled, as a runtime failure, although it is known from the
-   config.
-4. `--clip` is refused only after the files have been written.
