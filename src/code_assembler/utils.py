@@ -14,7 +14,7 @@ import sys
 import platform
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional
 
 from .constants import CHARS_PER_TOKEN
 
@@ -36,6 +36,17 @@ def normalize_path(path: str) -> str:
 def warn(message: str) -> None:
     """Print a warning on stderr: stdout may be piped or parsed."""
     print(f"  [!] {message}", file=sys.stderr)
+
+
+def warn_grouped(what: str, named: Dict[str, str]) -> None:
+    """One line on stderr per reason, with ten names at most: `named` is
+    {name: reason}. A large project may have thousands for the same one."""
+    names: Dict[str, List[str]] = {}
+    for name, reason in named.items():
+        names.setdefault(reason, []).append(name)
+    for reason, some in names.items():
+        more = f" and {len(some) - 10} more" if len(some) > 10 else ""
+        warn(f"{what}, {reason}: {', '.join(some[:10])}{more}.")
 
 
 def bytes_sha256(data: bytes) -> str:

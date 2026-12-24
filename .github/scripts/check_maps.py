@@ -143,12 +143,14 @@ def check_python(source: str, name: str, compressor: CodeCompressor) -> list:
 COMMENTS = {"ruby": "\n# hidden\n", "lua": "--[[ hidden ]]"}
 
 
-def check_other(source: str, name: str, compressor: CodeCompressor) -> list:
+def check_other(source: str, name: str, compressor: CodeCompressor, unsure: dict) -> list:
     result = compressor.map(source, name)
     if result.whole:
         return [f"left whole: {result.whole}"]
     reading, again = compressor.read(source, name), compressor.read(result.text, name)
     language, grammar = reading.language, GRAMMARS[reading.language]
+    unsure["partial files"][language] += reading.partial
+    unsure["bodies left"][language] += len(reading.left)
     root, found, map_root, map_found = reading.root, reading.functions, again.root, again.functions
     problems = []
     if map_root.has_error and not root.has_error:
@@ -198,6 +200,8 @@ def main() -> int:
     compressor = CodeCompressor([names[language] for language in GRAMMARS])
     missing = set(GRAMMARS) - set(compressor.parsers)
     files = Counter()
+    # Nothing is wrong with them, but many more than before is: see AUD-053
+    unsure = {"partial files": Counter(), "bodies left": Counter()}
     failed = 0
     if SAMPLES in directories:
         lacking = set(GRAMMARS) - {LANGUAGE_MAP.get(p.suffix.lower()) for p in SAMPLES.iterdir()}
@@ -213,19 +217,21 @@ def main() -> int:
                     or EXCLUDED & set(parts[:-1])):
                 continue
             source = decode_source(path.read_bytes()).text
-            check = check_python if language == "python" else check_other
-            if check is check_python:
+            if language == "python":
                 try:
                     parse_python(source)
                 except SyntaxError:
                     files["python, not valid"] += 1
                     continue
             files[language] += 1
-            for problem in check(source, path.name, compressor) + (
-                    check_sample(path, compressor) if directory == SAMPLES else []):
+            problems = (check_python(source, path.name, compressor) if language == "python"
+                        else check_other(source, path.name, compressor, unsure))
+            for problem in problems + (check_sample(path, compressor) if directory == SAMPLES else []):
                 failed += 1
                 print(f"{path}: {problem}")
     print(", ".join(f"{language}: {count} files" for language, count in sorted(files.items())))
+    for what, counts in unsure.items():
+        print(f"{what}: " + (", ".join(f"{language}: {n}" for language, n in sorted(counts.items()) if n) or "none"))
     print(f"{failed} problem(s)")
     return 1 if failed else 0
 

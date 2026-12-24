@@ -338,6 +338,37 @@ if all(map(importlib.util.find_spec, (
                     self.assertNotIn("hidden", result.text)
                     self.assertTrue(result.partial)
 
+        def test_a_function_made_by_a_macro_is_emptied(self):
+            """C sees no parameters in `TEST_IMPL(ref)`, and its body stayed (AUD-053)."""
+            source = ("TEST_IMPL(ref) { hidden(); }\nstatic PHP_FUNCTION(name)\n{\n  hidden();\n}\n"
+                      "namespace n {\nPY_METHOD(x) { hidden(); }\n}\n")
+            for name in ("a.c", "a.h", "a.cpp"):
+                with self.subTest(file=name):
+                    result = self.map(source, name)
+                    self.assertNotIn("hidden", result.text)
+                    self.assertIn("PY_METHOD(x)", result.text)
+
+        def test_a_macro_followed_by_a_semicolon_is_not_a_function(self):
+            for name in ("a.c", "a.cpp"):
+                for source in ("DEFINE_STRUCT(foo) { int a; };\n",
+                               "#ifdef X\nDEFINE_STRUCT(foo) {\n  int a;\n};\n#endif\n"):
+                    with self.subTest(file=name, source=source):
+                        result = self.map(source, name)
+                        self.assertEqual(result.text, source)
+                        self.assertTrue(result.partial)
+
+        def test_a_constructor_followed_by_a_semicolon_is_emptied(self):
+            source = "class A {\n#ifdef X\n  A() { hidden(); };\n#endif\n};\n"
+            self.assertNotIn("hidden", self.map(source, "a.cpp").text)
+
+        def test_a_body_that_is_closed_too_late_takes_nothing_with_it(self):
+            """The parser miscounts the braces: the `}` of the function is in its body."""
+            source = "void f(void) {\n  M(x, {\n}\n\nvoid g(int a) { hidden(); }\n}\n"
+            result = self.map(source, "a.c")
+            self.assertIn("M(x, {", result.text)
+            self.assertIn("void g(int a) { /* ... */ }", result.text)
+            self.assertTrue(result.partial)
+
         def test_an_expression_cut_by_a_directive_stays(self):
             """It was replaced with its `;`, or in part: no map (AUD-051)."""
             kept = "    static H? F() =>\n#if NET\n        new H { P = null };\n#else\n        null;\n#endif\n"

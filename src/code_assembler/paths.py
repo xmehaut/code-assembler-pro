@@ -117,6 +117,22 @@ def without_common_climb(keys: Iterable[str], added: Iterable[str] = ()) -> Dict
             for key in chain(keys, added)}
 
 
+def readable(name: str) -> str:
+    """
+    A name that can be written in UTF-8: itself, or with the bytes that are not
+    in escape sequences, as `caf\\xe9.py`. Python holds them as surrogates.
+    """
+    try:
+        name.encode("utf-8")
+        return name
+    except UnicodeEncodeError:
+        pass
+    try:
+        return name.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace")
+    except UnicodeEncodeError:  # Windows: a surrogate that stands for no byte
+        return name.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 def _is_git_directory(name: str) -> bool:
     """
     What is written there can make Git run a command, and shows neither in `git
@@ -148,3 +164,11 @@ def reason_to_refuse(path: str) -> Optional[str]:
         # Windows would write it in a hidden stream of another file
         return "Windows doesn't allow a colon in a file name"
     return None
+
+
+def markdown_code(name: str) -> str:
+    """A name as inline code in Markdown, whatever it holds."""
+    name = re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]", lambda m: f"\\x{ord(m.group()):02x}", name)
+    ticks = "`" * (max(map(len, re.findall("`+", name)), default=0) + 1)
+    pad = " " if "`" in name else ""
+    return f"{ticks}{pad}{name}{pad}{ticks}"

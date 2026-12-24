@@ -1,0 +1,1 @@
+`code_maps()`, from Python: the code map of each directory, without writing anything. A map holds what each file offers (imports, constants, signatures, docstrings), and a commit that only changes function bodies changes no map.

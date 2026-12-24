@@ -373,7 +373,7 @@ write to or to open: `without_common_climb` and `reason_to_refuse` are for
 path, never its text: `app/[...slug]/page.tsx` holds `..`.
 
 **Exclusion patterns are compared with the paths as they were given, never
-with what is above them.** `_excluded_by` (core.py) is the only place that
+with what is above them.** `SourceWalker._excluded_by` (selection.py) is the only place that
 decides, for the assembly, `--since` and the READMEs. A pattern without `/`
 is compared with the name of each file or directory met in the walk: a
 project in `/home/me/build/` used to give an empty snapshot. A pattern with
@@ -386,8 +386,17 @@ sends to an LLM what was meant to stay private.
 **No empty snapshot.** `assemble()` raises if there is no file to assemble,
 and says why (`_why_nothing`). An empty delta is a result.
 
+**A file that the run writes is never taken,** nor the snapshot of `--since`:
+`SourceWalker` compares the files, not only their names (`_identity`): macOS
+ignores the case. A new output must be given to it. A link to
+a directory that holds it is not opened, and a name that is not UTF-8 is left
+out: the three are in `left_out`, so under *Stats* and on stderr.
+
+**Write an output with `write_whole` (file_io.py),** beside itself then in
+place, so that an error never damages the previous one.
+
 **A file is assembled once, whatever the paths given.** With `. src`,
-`_is_new` (core.py) skips the second visit. Two copies would make `files:`
+`SourceWalker._is_new` (selection.py) skips the second visit. Two copies would make `files:`
 wrong, which `--rebuild` compares with the metadata, and an LLM could edit
 only one of them.
 
