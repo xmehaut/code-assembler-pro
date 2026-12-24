@@ -373,7 +373,7 @@ write to or to open: `without_common_climb` and `reason_to_refuse` are for
 path, never its text: `app/[...slug]/page.tsx` holds `..`.
 
 **Exclusion patterns are compared with the paths as they were given, never
-with what is above them.** `_excluded_by` (core.py) is the only place that
+with what is above them.** `SourceWalker._excluded_by` (selection.py) is the only place that
 decides, for the assembly, `--since` and the READMEs. A pattern without `/`
 is compared with the name of each file or directory met in the walk: a
 project in `/home/me/build/` used to give an empty snapshot. A pattern with
@@ -387,7 +387,7 @@ sends to an LLM what was meant to stay private.
 and says why (`_why_nothing`). An empty delta is a result.
 
 **A file is assembled once, whatever the paths given.** With `. src`,
-`_is_new` (core.py) skips the second visit. Two copies would make `files:`
+`SourceWalker._is_new` (selection.py) skips the second visit. Two copies would make `files:`
 wrong, which `--rebuild` compares with the metadata, and an LLM could edit
 only one of them.
 
