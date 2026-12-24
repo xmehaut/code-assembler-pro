@@ -176,7 +176,7 @@ If you're touching the public API surface (`assemble_codebase`,
 revision of this file asserted a specific "v5.x: expose this as a Claude
 Skill / MCP tool" plan here; that framing turned out to be premature (the
 trigger for an agent to invoke this proactively is weak — see the design
-discussion referenced in `ROADMAP.md`) and has since been narrowed
+discussion in `ROADMAP.md`, section 3) and has since been narrowed
 considerably. `ROADMAP.md` is the current source of truth on this, not this
 file — don't let the two drift again by restating a roadmap decision here.
 

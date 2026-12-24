@@ -296,7 +296,7 @@ This step is now automatic: CI (`.github/workflows/ci.yml`) does it on
 every pull request and every push to `main`, for its code and documents, and
 fails if a rebuilt file differs by a single byte. Step 5 waits for it before anything is built.
 To run it locally: `python .github/scripts/check_roundtrip.py`.
-`--verify` will replace that script once it exists (`ROADMAP.md`, 1.2).
+`--verify` will replace that script once it exists (`ROADMAP.md`, 2.3).
 
 ---
 

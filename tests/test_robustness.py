@@ -1417,6 +1417,7 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
     # directory. Lower-case names in this code base are snapshots the tool
     # writes (codebase.md, delta.md), not documents.
     DOC_REFERENCE = r"(?<![\w.-])((?:[\w-]+/)*[A-Z][A-Z0-9_]*\.md)\b"
+    REPOSITORY = "https://github.com/xmehaut/code-assembler-pro/blob/main/"
 
     @staticmethod
     def _prose(source: str) -> str:
@@ -1451,7 +1452,7 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
 
         cited = {}
         for path, text in sources:
-            for ref in re.findall(self.DOC_REFERENCE, text):
+            for ref in re.findall(self.DOC_REFERENCE, text.replace(self.REPOSITORY, "")):
                 cited.setdefault(ref, []).append(str(path.relative_to(self.ROOT)))
         return cited
 
@@ -1467,6 +1468,16 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
         missing = {ref: sorted(set(where)) for ref, where in cited.items()
                    if not (self.ROOT / ref).is_file()}
         self.assertEqual(missing, {}, "cited but not in the repository")
+
+    def test_the_links_of_the_readme_work_on_pypi(self):
+        """PyPI shows README.md too, where a relative link leads nowhere."""
+        import re
+        text = re.sub(r"```.*?```|`[^`\n]*`", "", (self.ROOT / "README.md").read_text(encoding="utf-8"), flags=re.S)
+        links = re.findall(r"\]\(([^)\s]+)", text)
+        self.assertEqual([link for link in links if not link.startswith("https://")], [])
+        ours = [link.removeprefix(self.REPOSITORY) for link in links if link.startswith(self.REPOSITORY)]
+        self.assertIn("ROADMAP.md", ours)
+        self.assertEqual([path for path in ours if not (self.ROOT / path).is_file()], [])
 
     def test_modules_config_errors_explain_the_fix_without_citing_a_file(self):
         """

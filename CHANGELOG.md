@@ -2,6 +2,191 @@
 
 <!-- towncrier release notes start -->
 
+## [4.8.0] - 2026-12-24
+
+### Added
+
+- A warning names the exclusion patterns you gave that excluded nothing.
+- The *Stats* section of a snapshot names the files that were skipped, with
+  the reason, and those whose text may be wrong because of their encoding.
+  It only gave the number of skipped files.
+- `--rebuild` lists the files whose content is not the one that was
+  assembled, to check that each of them was meant to be edited.
+
+### Changed
+
+- A file with mixed line endings is reported at assembly time, and rebuilt
+  with the most frequent one, with a warning.
+- Development tools are declared as a `dev` extra:
+  `pip install -e ".[dev]"` installs `pytest`, `pyyaml` (used by the test
+  suite) and `towncrier`. Until now `pytest` and `pyyaml` were not declared
+  anywhere. The package's own dependencies are unchanged.
+- In a snapshot, a file containing code blocks is now surrounded by a longer
+  fence (four backticks or more). Rebuild a snapshot with the version that made
+  it, or a later one: 4.7.1 and earlier would damage some files, so they are
+  made to refuse it ("No valid metadata found"). Their `--since` reports every
+  file. The `rebuild` command in the frontmatter now asks for 4.8 or later.
+- Python 3.12 or later is now required (`requires-python = ">=3.12"`);
+  3.12 and 3.13 are the tested versions. On Python 3.9 to 3.11, `pip` keeps
+  installing 4.7.1, the last release that supports them.
+- The package holds the text of its license, and declares it as the standard
+  expression `MIT`.
+- When there is no file to assemble, nothing is written, the exit code is 1,
+  and the error says why: a path not found, an excluded directory, no file
+  with these extensions. An empty snapshot used to be written over the
+  previous one. In Python, `assemble_codebase()` raises `ValueError`. A path
+  not found among others is reported on stderr and in the *Stats* section.
+- With a `modules` config, the exit code is 1 as soon as a module fails. The
+  others are still written. It used to be 0, even when all of them had failed.
+- `--rebuild` exits with code 1 if a file of the snapshot is missing from the
+  rebuilt project, or if the snapshot can't be read. It used to exit with 0,
+  even after "0 file(s) reconstructed".
+- `requirements.txt` is removed. It was not the project's dependency list
+  but a freeze of one personal environment (UTF-16, Windows-only packages,
+  a path to a local wheel), and nothing read it. Dependencies are declared
+  in `pyproject.toml`; for development, install the `dev` extra.
+
+### Fixed
+
+- A file starting with the text `[ERROR]`, such as a log, is no longer
+  skipped as unreadable.
+- A file that isn't UTF-8 is no longer altered without a word. It is read
+  in the encoding it declares, if any, or else in a guessed one, and
+  reported on stderr. A UTF-8 file with a few invalid bytes stays readable:
+  they are shown as `�`, and `--rebuild` puts them back. A file whose
+  bytes couldn't be restored is left out, with a message. `--rebuild` also
+  warns about a file in a guessed encoding that was modified since. An
+  accent after the first 64 KB of a file is no longer lost.
+- A project in a directory named `build`, `dist` or `env` can be assembled from
+  elsewhere: exclusion patterns no longer apply to the directories above the
+  path given. A directory that is itself excluded is still left out when it is
+  given, and a message now names the pattern.
+- A project whose files mention the marker of the metadata block, as this
+  one's do, can be rebuilt, and `--since` works on it: it used to report
+  every file as both modified and added.
+- A snapshot made from a directory that doesn't hold the project
+  (`code-assembler ../p/src`) can be rebuilt: the `../` common to all its
+  files is dropped. Its files were all refused.
+- A snapshot made from an absolute path, or from `./src/a.py`, can be rebuilt:
+  `--rebuild` found none of its files. The path of a file is now the same
+  everywhere in a snapshot: relative to the current directory, with `/`,
+  never absolute. It can still hold the names of the directories leading to a
+  file that is outside of the current directory.
+- Exclusion patterns with a `/` can hold wildcards: `src/*/keys.py`,
+  `tests/fixtures/*`, `**/secret/*`. They excluded nothing, without a word. An
+  absolute pattern also applies when the paths to assemble are relative.
+- In a `modules` config, two modules that would write the same file are an
+  error, and nothing is written. The second used to replace the file of the
+  first, and both were reported as assembled.
+- Objective-C files (`.m`) are rebuilt from a new snapshot: `--rebuild` never
+  recognized their code block.
+- On Windows, a file on another drive than the current directory was in the
+  snapshot, but `--rebuild` left it out without a word, and `--since` always
+  reported it as added. Its path in a snapshot is now `_drives/D/lib/a.py`
+  for `D:\lib\a.py`.
+- Run from a source checkout without `pip install`, the tool reported
+  version 4.6.1 (`--version`, and `generator_version` in every snapshot's
+  frontmatter): the fallback used when no package metadata is available
+  had not followed the 4.7 releases. It now matches `pyproject.toml`, and
+  a test fails if the two differ.
+- Two `modules` config errors (root-level `paths`, and a path separator in
+  a module name) sent users to `MODULES_SPEC.md`, a file that was in
+  neither the repository nor the installed package. Each message now
+  states the rule and how to fix the config.
+- When an LLM adds a document that shows a file as it was, under its exact
+  heading, `--rebuild` no longer takes this content for the file. It took the
+  place of the one that the LLM modified, and the document was not written.
+  And a file that is not in the snapshot any more, but before or after it, is
+  reported with its line number and exit code 1: the LLM may have removed it.
+- With `--compress` and an R file, `pip install tree-sitter-r` is no longer
+  suggested: there is no such package on PyPI, so anyone could have published one
+  under this name. R files are left whole, as before.
+- With `--config`, every option typed on the command line applies, and paths
+  too. Most of them, `--exclude` included, were ignored without a word.
+  `--exclude` adds its patterns to those of the config; the other options
+  replace the value of the config. With a `modules` config, they are refused.
+- With paths that overlap, such as `. src`, each file is assembled once. It
+  was in the document twice, and counted twice.
+- `--rebuild` accepts names holding `..`, such as Next.js's
+  `app/[...slug]/page.tsx`. It now refuses, on every system, paths starting
+  with a drive letter, which could write a file out of the output directory on
+  Windows, and doesn't follow a link leading out of it. Nor does it write in a
+  `.git` directory.
+- `--rebuild` gives unmodified files back byte for byte, whatever the
+  system. Until now, CRLF files came back with LF endings on Linux and
+  macOS, LF files with CRLF endings on Windows, and files in another
+  encoding than UTF-8 as UTF-8, all without a message. The metadata block
+  has a new `formats` key for what the snapshot's text can't carry: line
+  endings, encoding, byte order mark. Snapshots made before it are rebuilt
+  as they were.
+- `--rebuild` no longer takes the content of a file for the structure of the
+  snapshot. A Markdown file quoting another file, with its path as a heading
+  and its code, came back cut, with an `[OK]`; if that other file was in the
+  project, the example replaced it. A file, or a README shown for context,
+  is now told from what it quotes: the fence around a file is longer than
+  any fence in it, and its hash has the last word. In case of doubt about an
+  edited file, it is not written, and a message says so.
+- `--rebuild` reads a file that an LLM added after the end of the snapshot, or in
+  a snapshot given back in a code block. Any other code block that it added is
+  reported, with its line number and exit code 1: it may be a new file whose
+  heading is not exactly the one expected. All of these were ignored without a
+  word. And a file that the LLM shows as it was, in a comment before the snapshot,
+  no longer takes the place of the one that it modified.
+- `--rebuild` reads the files whose fences come after an invisible character. An
+  LLM may write them so to put the whole snapshot in a code block: its files were
+  reported as missing, and the new ones ignored without a word. A heading that
+  names an unknown file, with no code block after it, is now reported too.
+- `--rebuild` says that the metadata block of a snapshot was changed, and exits
+  with code 1. LLMs often update it: a file that they forgot, and took out of its
+  list, was lost without a word. The snapshot now asks them to copy the block
+  unchanged. And if `hashes` or `formats` is missing, the snapshot is no longer
+  read as one made by 4.7, which lost the files that contain code blocks.
+- `--rebuild` writes the files that an LLM added to a snapshot, or renamed, and
+  says so. They were ignored without a word. A new file never replaces one that
+  the output directory already has with another content: it is reported, with
+  exit code 1.
+- `--since` could confuse files sharing a name: `config.py` compared with
+  `api/config.py` was reported as modified, or listed as deleted, with
+  nothing changed, and a new `staging/settings.py`, copied from a known
+  `settings.py`, was left out of the delta. Files are now looked up by
+  their exact path. The paths in a snapshot are relative to the directory
+  it was made from, so run `--since` from there: the current directory is
+  used as soon as it holds one of the snapshot's files. Otherwise `--since`
+  looks for the directory above the files. It warns on stderr when it used
+  another directory, when another one holds more of the snapshot's files,
+  and when it found none; in the last two cases the delta says so too,
+  since its lists may then be wrong. A path going through a symlink to the
+  project is recognized, and a new link inside the project is reported.
+- `--since` missed a file edited within the same minute as the snapshot:
+  saved at 10:00:05, assembled, edited and saved again at 10:00:40, it was
+  left out of the delta without any warning, because dates were compared
+  to the minute. Conversely, a `touch`, a checkout or a fresh clone made
+  unchanged files "modified". The metadata block now records a SHA-256 of
+  each source file under `hashes`, and `--since` compares those: a file is
+  modified if and only if its content changed. On a snapshot written by
+  4.7 or earlier, which has no hashes, `--since` falls back to dates: a
+  file counts as modified if it was saved at or after the snapshot's
+  `generated_at` (to the second), or if its date, to the minute, is not the
+  one the snapshot recorded for it. A warning on stderr says so. If that
+  `generated_at` is missing or unreadable, every file is treated as
+  modified, with a warning. The `files` dates stay in the metadata block
+  for now.
+- `--since` on part of a project no longer announces the files outside of
+  it as deleted: *Deleted* only lists files that are gone from the disk.
+- `--since` with a snapshot that doesn't exist is an error, with exit code 1.
+  It used to assemble the whole project, without a word.
+
+### Docs
+
+- The specification of the `modules` config is in the repository, in
+  `docs/MODULES_SPEC.md`, with the known gaps of 4.7.1. The original was
+  never committed: this one is reconstructed from the code and its tests.
+- `ROADMAP.md` is rewritten. Code maps, and a zip to carry them, come next. It
+  lists the known issues, and the releases since 4.7 under *Shipped*.
+- `examples/modules_usage.py` writes its snapshots to a temporary
+  directory instead of the current one, and its comment describes the
+  `tests` module it actually configures.
+
 ## [4.7.1] - 2026-08-23
 
 ### Fixed
@@ -155,30 +340,6 @@ Regression tests: `tests/test_metadata_last_match.py`,
 (and `test_truncation_warning` corrected to use the real marker format
 instead of an unrealistic hand-crafted one).
 
-- `assemble_modules` was missing from `code_assembler/__init__.py`'s
-  exports — `from code_assembler import assemble_modules` raised
-  `ImportError`. Now exported alongside `assemble_codebase` /
-  `assemble_from_config`.
-- `assemble_modules()`'s frontmatter-patching phase (§9 phase 2) passed
-  the regenerated frontmatter directly as `re.sub()`'s replacement
-  argument. `re.sub()` interprets backslashes in a *string* replacement
-  as backreferences, and `json.dumps()` escapes non-ASCII characters as
-  `\uXXXX` — a description containing an em-dash (or any non-ASCII
-  character) produced `bad escape \u` and crashed the batch. Found by
-  running the exact JSON from this release's own README example.
-  Fixed by passing a function instead of a string to `re.sub()`.
-
-### Docs
-
-- `README.md`: added the `modules`/`depends_on`/`siblings` feature
-  (new "Monorepo Assembly" section, a Programmatic API example, a Key
-  Features bullet, a Why point) and `description` (missing from the
-  CLI options table and the JSON template/reference despite already
-  shipping) — neither had been documented since the feature landed
-  across three earlier commits.
-- `examples/modules_usage.py`: new, mirrors the style of the four
-  existing examples. Verified it runs end-to-end from the project root.
-
 ## [4.6.0] - 2026-08-22
 ### Changed
 
@@ -271,7 +432,7 @@ instead of an unrealistic hand-crafted one).
   full snapshot.
 
 
-## [4.5.2]
+## [4.5.2] - 2026-06-30
 
 ### Fixed
 
@@ -345,7 +506,7 @@ instead of an unrealistic hand-crafted one).
   to match the new timeout parameter added to all clipboard calls.
 - **`pyproject.toml`**: Bumped version to `4.5.1`.
 
-## [4.5.2] - 2026-05-02
+## [4.5.0] - 2026-05-02
 
 ### Added
 
@@ -392,7 +553,7 @@ instead of an unrealistic hand-crafted one).
   before formatting. Progress output shows `[compressed]` tag when active.
 - **`cli.py`**: Added `--compress / -z` and `--compress-level` flags (new "Compression Mode"
   argument group). Both flags are persisted via `--save-config`.
-- **`pyproject.toml`**: Bumped version to `4.5.2`. Added `[project.optional-dependencies]`
+- **`pyproject.toml`**: Bumped version to `4.5.0`. Added `[project.optional-dependencies]`
   section with individual and bundle extras for compression support.
 - **`tests/test_clipboard.py`**: Updated Windows, macOS, and Linux xclip assertions
   to include `timeout=10` following the subprocess timeout fix in `utils.py`.
