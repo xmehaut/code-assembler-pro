@@ -17,7 +17,7 @@ import json
 import re
 from bisect import bisect_left, bisect_right, insort
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import accumulate, chain, islice
 from pathlib import PurePosixPath
@@ -210,11 +210,13 @@ class FoundContent:
     """
     Content of a file in a snapshot. `text` is None if it can't be told, and
     `problem` says why; otherwise `problem` is a warning, if any. `intact`
-    means that it is the original content, according to its hash.
+    means that it is the original content, according to its hash. `outside` is
+    the line of its header, if it is before or after the snapshot.
     """
     text: Optional[str]
     problem: Optional[str] = None
     intact: bool = False
+    outside: Optional[int] = None
 
 
 def _marks(fence: str, hidden: bool) -> str:
@@ -260,6 +262,7 @@ class SnapshotReader:
         self._originals: Dict[Tuple[str, _Header], Optional[str]] = {}
         self._closing: Dict[_Header, "re.Match[str]"] = {}  # of the original contents
         self._copies: Dict[str, int] = {}
+        self._examples: Set[_Header] = set()  # see `_are_examples`
         self._intact = _Spans()
         self._read_in_order(())
         self._not_intact: List[_Header] = []  # headers of modified and new files
@@ -383,10 +386,14 @@ class SnapshotReader:
         - `blocks`, the digests of the code blocks that are in no file, and of
           the headings that name a file but have no block.
         """
-        originals = self._find_originals(paths, Counter(quoted or []))
+        before = Counter(quoted or [])
+        known = {_normalize(path) for path in paths}
+        originals = self._find_originals(paths, before)
         if quoted is None:
             self.copies = {path: n for path, n in self._copies.items() if n != 1}
         else:
+            while self._are_examples(originals, before):
+                originals = self._find_originals(paths, before)
             # An example may show the original content of a file that was modified
             # since: an empty `__init__.py`, say. One block is then missing, and
             # another one has its path.
@@ -397,25 +404,26 @@ class SnapshotReader:
                                for h in self._blocks)):
                     del originals[path]
             self._read_again(originals, paths)
-        found = {path: FoundContent(content, intact=True)
-                 for path, (_, content) in originals.items()}
+        if self._intact.contain(self._document_start):
+            self._document_start = 0  # an LLM left out the beginning of the snapshot
+        found = {path: FoundContent(content, intact=True, outside=self._line_outside(header))
+                 for path, (header, content) in originals.items()}
         own = {header for header, _ in originals.values()}
         for path, (header, _) in originals.items():
             end = self._closing[header].end()
             self._files[end] = header.start
             if path in self.copies:  # which one is the file is known once it is modified
                 self.blocks.append(self._digest(self._fence_line(header), end))
-        before = Counter(quoted or [])
 
         candidates = Counter(
-            h.path for h in self._headers if h not in own and not self._intact.contain(h.start))
+            h.path for h in self._headers
+            if h not in own and h not in self._examples and not self._intact.contain(h.start))
         # If there are no more headers than examples of it, the file is gone
         modified = {path for path in map(_normalize, (p for p in paths if p not in found))
                     if candidates[path] > before[path]}
         self._not_intact = [h for h in self._headers if h.path in modified]
         outside = self._headers_in_no_file(own, modified, quoted)
         self.quoted = [header.path for header in outside]
-        known = {_normalize(path) for path in paths}
         added = {}
         if quoted is not None:
             added = self._added([h for h in outside if h.path not in known], quoted)
@@ -462,19 +470,52 @@ class SnapshotReader:
                 # Without the examples, those in the other files or known at the assembly
                 if sum(self._may_be_a_file(h) for h in there) > quoted[_normalize(path)]:
                     headers = there
-                originals = [(h, content) for h in headers
-                             if (content := self._original_content(path, h)) is not None]
+                originals = [(h, content) for h in headers if h not in self._examples
+                             and (content := self._original_content(path, h)) is not None]
                 blocks = [original for original in originals if original[0] in self._blocks]
                 self._copies[path] = len(blocks)
-                if originals:
-                    found[path] = (blocks or originals)[0]
+                if choices := blocks or originals:
+                    # The same as before, or two examples may take turns
+                    found[path] = before[path] if before.get(path) in choices else choices[0]
             if found == before:
                 break
             self._read_again(found, paths)
         return found
 
+    def _are_examples(
+            self, originals: Dict[str, Tuple[_Header, str]], quoted: Dict[str, int]) -> bool:
+        """
+        Whether some of the `originals` are only shown in the longer fence of a
+        file that an LLM added or modified. If so, they were modified themselves,
+        or removed, and have to be looked for again, without these `_examples`.
+
+        To be asked once the originals are found, and not before: until then, an
+        example that a README leaves open looks like a file added.
+        """
+        found = {header.path for header, _ in originals.values()}
+        for file in self._headers:
+            if (file.path in found or quoted[file.path] or not (file.fence > 3 or file.hidden)
+                    or self._intact.contain(file.start)):
+                continue
+            closing = self._first_closing(file)
+            # If its block doesn't end well, it seems to hold the files after it
+            if closing is None or closing.start() in self._around or any(
+                    fence.marks.startswith(file.marks)
+                    for fence in self._fences_between(file.content_start, closing.start())):
+                continue
+            if file.start < self._document_start < closing.start():
+                continue  # an LLM gave a name to the whole snapshot
+            first, last = (bisect_right(self._headers, p, key=lambda h: h.start)
+                           for p in (file.start, closing.start()))
+            self._examples.update(filter(file.shows, self._headers[first:last]))
+        return any(header in self._examples for header, _ in originals.values())
+
     def _is_in_document(self, header: _Header) -> bool:
         return self._document_start <= header.start < self._document_end
+
+    def _line_outside(self, header: _Header) -> Optional[int]:
+        """See `FoundContent`."""
+        return None if self._is_in_document(header) else self._text.count("\n", 0, header.start) + 1
 
     def _may_be_a_file(self, header: _Header) -> bool:
         """Not an example in a longer fence, or in a file that was not modified."""
@@ -651,8 +692,8 @@ class SnapshotReader:
         own = []
         for header in headers:
             enclosing = self._inside.get(header)
-            if self._intact.contain(header.start):
-                continue  # quoted by a file that was not modified
+            if self._intact.contain(header.start) or header in self._examples:
+                continue  # quoted by another file
             if enclosing is None and header not in self._blocks:
                 continue  # quoted by a README
             if enclosing is not None and enclosing.shows(header):
@@ -665,7 +706,7 @@ class SnapshotReader:
         if len(own) > 1 or own[0] in self._inside:
             return FoundContent(None, (
                 "Modified, and can't be told from an example quoting it in another file"))
-        return self._block(own[0], added)
+        return replace(self._block(own[0], added), outside=self._line_outside(own[0]))
 
     def _block(self, header: _Header, added: Dict[str, List[_Header]]) -> FoundContent:
         self._find_around(header.start)

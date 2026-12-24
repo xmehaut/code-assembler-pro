@@ -3,6 +3,7 @@ Files added or renamed by an LLM in the snapshot it gives back: `--rebuild`
 ignored them without a word (AUD-020). Then any other code block that it adds.
 """
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -476,7 +477,7 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
                 with self.subTest(place=place, guide=snapshot is with_guide):
                     written, messages = self.rebuild(edited)
                     self.assertEqual(written["src/a.py"], "A = 1\n")
-                    self.assertEqual(messages, [])
+                    self.assert_found_outside(edited, messages, "A = 1")
 
     def test_a_known_file_after_the_metadata(self):
         """The one of the document is used, if there is one."""
@@ -490,8 +491,163 @@ class TestNoCodeBlockIsLost(AddedFilesTestCase):
                     "```python\nA = 3")
                 self.assertIn("another block for src/a.py", messages[0])
         moved = snapshot[:start] + snapshot[end:] + again
-        self.assertEqual(self.rebuild(moved), ({**FILES, "src/a.py": "A = 3\n"}, []))
+        written, messages = self.rebuild(moved)
+        self.assertEqual(written, {**FILES, "src/a.py": "A = 3\n"})
+        self.assert_found_outside(moved, messages, "A = 3")
         self.assertEqual(self.rebuilder.unused, [])
+
+    def assert_found_outside(self, snapshot, messages, content):
+        """The only message is about src/a.py, with the line of this block."""
+        line = snapshot[:snapshot.index(f"### `src/a.py`\n\n```python\n{content}")].count("\n") + 1
+        self.assertEqual(len(messages), 1, messages)
+        self.assertIn("src/a.py: the snapshot has no block for it any more", messages[0])
+        self.assertIn(f"on line {line}, outside", messages[0])
+        self.assertEqual(self.rebuilder.outside, ["src/a.py"])
+
+
+class TestFilesShownInAnother(AddedFilesTestCase):
+    """
+    An LLM adds or modifies a document that shows a file as it was, under its
+    exact heading. It took the place of the file that the LLM modified, and the
+    document was not written (AUD-040).
+    """
+    FILES = {**FILES, "docs/guide.md": "# Guide\n\n```bash\nls\n```\n", "docs/z.md": "# Last\n"}
+    OLD = block("src/a.py", "A = 1\n")
+    MIGRATION = f"# Migration\n\nBefore:\n\n{OLD}End.\n"
+
+    def snapshot(self, change=lambda old: old, files=None):
+        """With another block for src/a.py, or none."""
+        snapshot = self.assemble(files or self.FILES, ("docs", "src"), (".py", ".md"))
+        start = snapshot.rindex("### `src/a.py`\n\n```python\nA = 1")
+        end = snapshot.index("### `src/z.py`", start)
+        return snapshot[:start] + change(snapshot[start:end]) + snapshot[end:]
+
+    def added(self, snapshot, document=MIGRATION, before="### `src/z.py`", path="docs/new.md"):
+        text = block(path, document, "````")
+        if before != "the end":
+            return self.insert(snapshot, text, before)
+        end = snapshot.index("\n\n<!-- CODE_ASSEMBLER_METADATA")
+        return snapshot[:end] + "\n\n" + text + snapshot[end:]
+
+    def check(self, snapshot, expected, missing=()):
+        shutil.rmtree(self.output, ignore_errors=True)
+        written, messages = self.rebuild(snapshot)
+        self.assertEqual(written, {k: v for k, v in {**self.FILES, **expected}.items() if v is not None})
+        self.assertEqual(messages, [f"Content not found for: {path}" for path in missing])
+
+    PLACES = ("### `docs/guide.md`", "### `docs/z.md`", "### `src/a.py`", "### `src/z.py`", "the end")
+
+    def test_a_document_added_shows_a_file_that_was_modified(self):
+        snapshot = self.snapshot(lambda old: old.replace("A = 1", "A = 2"))
+        for place in self.PLACES:
+            with self.subTest(before=place):
+                self.check(self.added(snapshot, before=place), {"src/a.py": "A = 2\n", "docs/new.md": self.MIGRATION})
+        for place, edited in {"before": block("docs/new.md", self.MIGRATION, "````") + snapshot,
+                              "after": snapshot + "\n\n" + block("docs/new.md", self.MIGRATION, "````")}.items():
+            with self.subTest(snapshot=place):
+                self.check(edited, {"src/a.py": "A = 2\n", "docs/new.md": self.MIGRATION})
+
+    def test_a_document_added_shows_a_file_that_was_removed(self):
+        snapshot = self.snapshot(lambda old: "")
+        for place in self.PLACES:
+            if place != "### `src/a.py`":
+                with self.subTest(before=place):
+                    self.check(self.added(snapshot, before=place),
+                               {"src/a.py": None, "docs/new.md": self.MIGRATION}, missing=["src/a.py"])
+
+    def test_a_document_added_shows_a_file_that_was_not_modified(self):
+        for place in self.PLACES:
+            with self.subTest(before=place):
+                self.check(self.added(self.snapshot(), before=place), {"docs/new.md": self.MIGRATION})
+
+    def test_a_document_of_the_project_shows_it(self):
+        guide = self.FILES["docs/guide.md"] + "\n" + self.MIGRATION
+        for name, code, missing in (("modified", "A = 2\n", []), ("intact", "A = 1\n", []),
+                                    ("removed", None, ["src/a.py"])):
+            with self.subTest(file=name):
+                snapshot = self.snapshot(lambda old: old.replace("A = 1\n", code) if code else "")
+                old = block("docs/guide.md", self.FILES["docs/guide.md"], "````").replace("python", "markdown")
+                self.assertIn(old, snapshot)
+                self.check(snapshot.replace(old, block("docs/guide.md", guide, "````")),
+                           {"src/a.py": code, "docs/guide.md": guide}, missing)
+
+    def test_a_document_shows_several_files_that_were_modified(self):
+        document = self.MIGRATION + "\n" + block("src/z.py", "Z = 1\n")
+        snapshot = self.snapshot(lambda old: old.replace("A = 1", "A = 2")).replace("Z = 1", "Z = 2")
+        expected = {"src/a.py": "A = 2\n", "src/z.py": "Z = 2\n", "docs/new.md": document}
+        self.check(self.added(snapshot, document, "### `docs/z.md`"), expected)
+        # And another one, that shows the first
+        again = block("docs/new.md", document, "````")
+        self.check(self.insert(self.added(snapshot, document), block("docs/again.md", again, "`````"),
+                               "### `docs/z.md`"), {**expected, "docs/again.md": again})
+
+    def test_a_document_without_its_end_does_not_hold_the_files_after_it(self):
+        """The next long fence is the one of another file."""
+        files = {**self.FILES, "src/zz.md": self.FILES["docs/guide.md"]}
+        for end in ("", "```\n\n"):
+            with self.subTest(end=end):
+                document = block("docs/new.md", self.MIGRATION, "````").removesuffix("````\n\n") + end
+                written, messages = self.rebuild(
+                    self.insert(self.snapshot(files=files), document, "### `src/a.py`"))
+                self.assertEqual(written, files)
+                self.assertIn("Not written: docs/new.md. Closing fence not found.", messages)
+
+    def test_a_readme_shows_the_file_too(self):
+        """
+        One example more in the document than in the README. It was taken for the
+        file, and what the README shows was written in its place, without a word.
+        """
+        files = {**self.FILES, "docs/README.md": f"# App\n\n{block('src/a.py', 'EXAMPLE')}"}
+        snapshot = self.added(self.snapshot(lambda old: "", files))
+        written, messages = self.rebuild(snapshot)
+        self.assertEqual(written, {k: v for k, v in {**files, "docs/new.md": self.MIGRATION}.items() if k != "src/a.py"})
+        self.assertEqual(messages, ["Content not found for: src/a.py"])
+
+    def test_a_readme_shows_the_file_twice(self):
+        """Both were taken for the file in turn, so that it was never found to be modified."""
+        files = {**self.FILES, "docs/README.md": f"# App\n\n{self.OLD}Again:\n\n{self.OLD}"}
+        snapshot = self.snapshot(lambda old: old.replace("A = 1", "A = 2"), files)
+        self.assertEqual(self.rebuild(snapshot), ({**files, "src/a.py": "A = 2\n"}, []))
+
+    def test_the_whole_snapshot_under_the_name_of_a_file(self):
+        """It is not a document that shows files."""
+        snapshot = self.snapshot(lambda old: old.replace("A = 1", "A = 2"))
+        end = snapshot.index("\n\n<!-- CODE_ASSEMBLER_METADATA")
+        written, _ = self.rebuild(block("snapshot.md", snapshot[:end], "`````") + snapshot[end:])
+        self.assertEqual({k: written.get(k) for k in self.FILES}, {**self.FILES, "src/a.py": "A = 2\n"})
+
+
+class TestFilesRemovedThenShown(AddedFilesTestCase):
+    """
+    In a comment, an LLM shows a file that it removed. Nothing tells it from a
+    file that it moved there, so it is written: this was not said (AUD-041).
+    """
+
+    def test_the_message_and_the_exit_code(self):
+        snapshot = self.assemble()
+        start, end = snapshot.rindex("### `src/a.py`"), snapshot.rindex("### `src/z.py`")
+        removed = snapshot[:start] + snapshot[end:]
+        comment = "I removed this file:\n\n" + block("src/a.py", "A = 1\n")
+        for place, edited in {"after": f"{removed}\n\n{comment}", "before": f"{comment}\n{removed}"}.items():
+            line = edited[:edited.index("### `src/a.py`")].count("\n") + 1
+            for option in ([], ["--dry-run"]):
+                with self.subTest(place=place, option=option):
+                    path = self.root / "edited.md"
+                    path.write_text(edited, encoding="utf-8")
+                    with patch("sys.argv", ["code-assembler", "--rebuild", str(path), "--output-dir",
+                                            str(self.output), *option]), \
+                            redirect_stdout(StringIO()) as out, self.assertRaises(SystemExit) as stop:
+                        cli.main()
+                    self.assertEqual(stop.exception.code, 1)
+                    self.assertIn(f"src/a.py: the snapshot has no block for it any more. This one is on line {line}, ",
+                                  out.getvalue())
+                    self.assertIn("1 file(s) found outside the snapshot", out.getvalue())
+
+    def test_a_snapshot_without_its_beginning(self):
+        """The frontmatter of a file is not the beginning of the snapshot."""
+        files = {**FILES, "src/z.md": "---\ntitle: Z\n---\n"}
+        snapshot = self.assemble(files, extensions=(".py", ".md"))
+        self.assertEqual(self.rebuild(snapshot[snapshot.index("# `src/`"):]), (files, []))
 
 
 if __name__ == "__main__":

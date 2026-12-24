@@ -1,45 +1,48 @@
 # 🏛️ Code Assembler Pro
 
-> **Turn your codebase into structured, LLM-ready context—and rebuild it from AI suggestions.**
+> **Hand your code to an LLM as one document, and get it back intact.**
 
-![Version](https://img.shields.io/badge/version-4.7.1-blue)
+![Version](https://img.shields.io/badge/version-4.8.0-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
-**Code Assembler Pro** is a high-grade engineering utility designed to bridge the gap between your source code and Large Language Models (Claude, GPT-4o, Gemini, DeepSeek).
+**Code Assembler Pro** turns a project, or a part of it, into one Markdown document that any LLM can read, then
+rebuilds the files from the document the LLM gives back. A file nobody modified comes back byte for byte
+([two exceptions](https://github.com/xmehaut/code-assembler-pro#what-a-rebuild-gives-back)).
 
-It doesn't just concatenate files; it generates a **contextual technical document** optimized for LLM ingestion, and provides a **reliable rebuild engine** to reconstruct projects from AI-modified Markdown files.
+## 🎯 When to use it
 
----
+- **Your LLM can't see your files:** a web chat, an API call, a model without tools.
+- **You want it to read the whole:** a review, a question across files, a handover to a colleague.
+- **You want to show a library without its details:** `--compress` keeps the signatures and docstrings.
+- **A program needs a repository as text:** a nightly job, a knowledge base.
 
-## 🎯 Why Code Assembler Pro?
+**When you don't need it:** an agent that already works in your repository, such as Claude Code or Cursor, lists,
+searches and reads the files by itself. Code maps made for agents are planned for 4.9
+([roadmap](https://github.com/xmehaut/code-assembler-pro/blob/main/ROADMAP.md)).
 
-Copy-pasting raw files into a chat window leads to context loss. **Code Assembler Pro solves this by:**
+## ✨ What it does
 
-1.  **🗺️ Project Mapping:** Automatically generates a clickable Table of Contents and architectural overview.
-2.  **♻️ Bidirectional Workflow:** Use `--rebuild` to turn an AI's Markdown response back into a physical directory structure.
-3.  **⏱️ Token Efficiency:** Use `--since` (Delta Mode) to send only modified files, saving thousands of tokens.
-4.  **✂️ Smart Compression:** Use `--compress` to reduce a dependency's code to signatures + docstrings only — dramatically shrinking token count while preserving full structural context.
-5.  **🛡️ Metadata Manifest:** Injects a hidden JSON manifest for project reconstruction and change tracking. A file you didn't modify is rebuilt byte for byte, line endings and encoding included ([what isn't](#what-a-rebuild-gives-back)).
-6.  **🗂️ Monorepo-Aware:** Assemble every sub-project in one pass with `modules` — one Markdown file each, cross-linked so an agent knows what else exists without opening it first.
-
----
-
-## ✨ Key Features
-
-- **♻️ Rebuild Mode (`--rebuild`):** Reconstruct an entire project from a Markdown snapshot. Perfect for applying AI-generated refactors instantly.
-- **⏱️ Delta Mode (`--since`):** Generate updates containing only files modified, added, or deleted since a previous assembly.
-- **🗜️ Compression Mode (`--compress`):** Reduce source files to structural skeletons — signatures and docstrings only. Python always works out of the box; other languages use individually installed tree-sitter packages.
-- **📋 Clipboard Integration (`--clip`):** Direct copy to system clipboard for instant ingestion into LLMs.
-- **🧠 Architecture Analysis:** Detects design patterns (MVC, API, Testing) and provides file distribution stats.
-- **📊 Token Metrics:** Real-time estimation of token count to stay within model context windows.
-- **📝 Enhanced Syntax Highlighting:** Support for 50+ extensions including **Jinja2**, **Terraform**, and smart detection for `Dockerfile`, `Makefile`, and `.env`.
-- **🗂️ Multi-Module Assembly (`modules`):** One JSON config, one output file per sub-project — each aware of the others via `depends_on` and a `siblings` list in its frontmatter. See *Monorepo Assembly* below.
-- **🖥️ Cross-Platform:** Native support for Windows, macOS, and Linux with automatic emoji/ASCII adaptation.
+- **Assemble:** every file with its path, a table of contents, the size in tokens, and the files it could not read.
+- **Rebuild (`--rebuild`):** the files modified or added by the LLM, and the others intact. It says what is missing.
+- **Send only what changed (`--since`)** since a previous document.
+- **Compress (`--compress`):** signatures and docstrings only. Python needs nothing more to install. Other languages
+  need an extra, and some are not reduced yet: see the table below.
+- **Several projects at once (`modules`):** one document each, and each one knows about the others.
+- **Copy to the clipboard (`--clip`)**, on Windows, macOS and Linux.
 
 ---
 
 ## 🚀 Installation
+
+> **4.8.0 is on GitHub only.** `pip install code-assembler-pro` still gives 4.7.1, until 4.9.0. To install 4.8.0:
+>
+> `pip install "git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"`
+>
+> With compression: `pip install "code-assembler-pro[compress-js] @ git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"`
+>
+> The `rebuild` command written in a 4.8 snapshot asks PyPI for 4.8 or later, so it works from 4.9.0 on. Until then, install
+> as above.
 
 ### Standard install (no compression)
 ```bash
@@ -53,7 +56,7 @@ Python files are **always supported** via stdlib `ast` — no extra install need
 For other languages, install the corresponding extra:
 
 ```bash
-# JavaScript + TypeScript
+# JavaScript (TypeScript: not working yet, planned for 4.9)
 pip install "code-assembler-pro[compress-web]"
 
 # Rust + Go + C + C++
@@ -63,7 +66,7 @@ pip install "code-assembler-pro[compress-systems]"
 pip install "code-assembler-pro[compress-js]"
 pip install "code-assembler-pro[compress-rust]"
 
-# Everything
+# Everything. Reduced today: JavaScript, Rust, Go, Java, C and C++
 pip install "code-assembler-pro[compress-all]"
 ```
 
@@ -81,13 +84,14 @@ pip install -e ".[dev]"   # adds pytest, pyyaml and towncrier
 ### 1. Assemble & Copy (The "One-Shot" Workflow)
 Consolidate your code and copy it directly to your clipboard:
 ```bash
-code-assembler . --ext py md --clip
+code-assembler . --ext py md --exclude codebase.md --clip
 ```
+`--exclude codebase.md` keeps the previous snapshot out of the next one. The first time, there is none yet, and a warning says so.
 
 ### 2. Iterative Update (The "Token-Saver" Workflow)
 Only send what changed since your last assembly:
 ```bash
-code-assembler . --ext py --since codebase.md --clip
+code-assembler . --ext py --since codebase.md --output delta.md --clip
 ```
 
 ### 3. Rebuild from AI (The "Round-Trip" Workflow)
@@ -112,11 +116,11 @@ Each file is written under `--output-dir`, at its path relative to the directory
 
 Your LLM may also change the list of files:
 
-- **A new file** is a block like the others: a heading with nothing but its path in backticks, then its code. It may come anywhere, even after the end of the snapshot. `--rebuild` writes it, in UTF-8 with LF line endings, and says so. It never replaces a file that was already in the output directory with another content.
+- **A new file** is a block like the others: a heading with nothing but its path in backticks, then its code. It may come anywhere, even after the end of the snapshot. `--rebuild` writes it, in UTF-8 with LF line endings, and says so. It never replaces a file that was already in the output directory with another content. If it is a document that shows other files, its fence must be longer than theirs.
 - **A renamed file** is a block with another path. The new file is written, and the old one reported as missing.
-- **A deleted file** is a block that is no longer there. It is reported as missing. `--rebuild` never deletes a file of the output directory: that's for you to do.
+- **A deleted file** is a block that is no longer there. It is reported as missing. `--rebuild` never deletes a file of the output directory: that's for you to do. If your LLM shows the deleted file in its comments, `--rebuild` can't tell it from a file that was moved out of the snapshot: it is written, and reported with its line number.
 
-So after a renaming or a deletion, the exit code is 1 by design: check that the missing files are the ones you expect.
+So after a renaming or a deletion, the exit code is 1 by design: check that the files reported are the ones you expect.
 
 **Any other code block that your LLM added is reported**, with its line number and exit code 1: `--rebuild` doesn't guess. It may be a new file whose heading isn't exactly as expected, such as ``### `src/new.py` (new file)``: correct the heading, and run the command again. Or it may be a command in the comments of your LLM: then there is nothing to do. A heading that names an unknown file, with no code block after it, is reported too. So is a file that your LLM shows again in its comments, as it was or as it is now: the one inside the snapshot is used.
 
@@ -151,7 +155,7 @@ code-assembler -i
 Answer its questions once, then save them to skip the wizard on every future run:
 
 ```bash
-code-assembler . --ext py md --save-config my_project.json
+code-assembler . --ext py md --exclude codebase.md --save-config my_project.json
 code-assembler --config my_project.json   # reruns with no prompts — see JSON config below
 ```
 
@@ -173,16 +177,16 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing, if a code block was not used, or if the metadata block was changed) |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a code block was not used, or if the metadata block was changed) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |
-| `--compress` / `-z` | **(v4.5)** Leave the bodies of the functions out |
-| `--compress-level` | **(v4.5)** `signatures` (default), or `summaries`: only the first line of the docstrings (Python) |
+| `--compress` / `-z` | Compress to signatures + docstrings only |
+| `--compress-level` | `signatures` (default). `docstrings_only` is reserved, same result as `signatures` for now |
 | `--interactive` / `-i` | Launch the interactive wizard |
 | `--description` | Free-text description embedded in the frontmatter |
 | `--config` / `-c` | Load a JSON configuration file |
-| `--save-config` | Save the current CLI flags to a JSON file (no wizard needed) |
+| `--save-config` | Save the current CLI flags to a JSON file, except `--description` (no wizard needed) |
 | `--exclude` / `-x` | Patterns to exclude (added to defaults): see *Exclusion patterns* below |
 | `--show-excludes` | Print the full list of default exclusion patterns |
 | `--no-recursive` | Disable recursion into subdirectories (default: recursive) |
@@ -207,11 +211,11 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 
 ## 🗜️ Compression Mode — How It Works
 
-`--compress` reduces each file to a map: everything but the bodies of the functions. Signatures, docstrings, imports, constants and the code at the level of the module stay. The goal is to give an LLM
+`--compress` reduces each file to its structural skeleton. The goal is to give an LLM
 full context about a codebase's shape and API surface without the implementation noise.
 
 ```python
-# Original (full file) — ~80 tokens
+# Original (full file) — ~70 tokens
 def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
     """Establish a TCP connection to the server."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -219,32 +223,26 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
     sock.connect((host, port))
     return Connection(sock)
 
-# Compressed — ~15 tokens
+# Compressed — ~35 tokens
 def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
     """Establish a TCP connection to the server."""
     ...
 ```
-
-- **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte. In the other languages, a body becomes `{ /* ... */ }`, even if it is a mere expression (`x => x * 2`), wherever that is valid code. A map can always be parsed again.
-- **`--compress-level summaries`** keeps only the first line of each docstring, in Python: the map of a well-documented project is about a third shorter.
-- **A file that is left whole is named**, with the reason, on stderr and under *Stats*: a missing parser, a language that isn't supported, or a syntax error in Python. For the other languages, a map is made even if the parser doesn't understand everything (a C macro, say), and the file is named too. Documents and data (Markdown, JSON, YAML, CSS…) have no functions: they stay whole, and nothing is said.
 
 **Language support:**
 
 | Language | Requirement |
 |----------|-------------|
 | Python | ✅ Always available (stdlib `ast`) |
-| JavaScript / JSX | `pip install "code-assembler-pro[compress-js]"` |
-| TypeScript / TSX | `pip install "code-assembler-pro[compress-ts]"` |
+| JavaScript / JSX, except arrow functions | `pip install "code-assembler-pro[compress-js]"` |
 | Rust | `pip install "code-assembler-pro[compress-rust]"` |
 | Go | `pip install "code-assembler-pro[compress-go]"` |
 | Java | `pip install "code-assembler-pro[compress-java]"` |
 | C | `pip install "code-assembler-pro[compress-c]"` |
 | C++ | `pip install "code-assembler-pro[compress-cpp]"` |
-| C# | `pip install "code-assembler-pro[compress-cs]"` |
-| PHP | `pip install "code-assembler-pro[compress-php]"` |
-| Ruby | `pip install "code-assembler-pro[compress-rb]"` |
-| Lua, Swift, Kotlin, Scala | `pip install "code-assembler-pro[compress-all]"` |
+| TypeScript / TSX, C#, PHP, Ruby, Lua, Swift, Kotlin, Scala | Not working yet, planned for 4.9: files are left whole |
+
+Known gaps, fixed in 4.9: a Python function written on one line loses its signature, and a function defined under `if` or `try` keeps its body.
 
 Missing parsers are reported at startup with the exact install command — other files are passed through unchanged.
 
@@ -290,7 +288,7 @@ assemble_codebase(
 from code_assembler.rebuilder import CodebaseRebuilder
 
 rebuilder = CodebaseRebuilder("ai_response.md", "./new_src")
-rebuilder.rebuild()
+count, messages = rebuilder.rebuild()
 ```
 
 ### Multi-module (monorepo) assembly
@@ -353,7 +351,7 @@ Only `paths` and `extensions` are required — every other key falls back to the
 | `truncation_limit_lines` | `500` | |
 | `show_progress` | `true` | |
 | `compress` | `false` | |
-| `compress_level` | `"signatures"` | Or `"summaries"`: only the first line of the docstrings (Python) |
+| `compress_level` | `"signatures"` | `"docstrings_only"` is reserved, same result as `"signatures"` for now |
 
 Run it with:
 ```bash
@@ -440,11 +438,13 @@ Contributions are welcome!
 4. Push to the Branch.
 5. Open a Pull Request.
 
+Read [AGENTS.md](https://github.com/xmehaut/code-assembler-pro/blob/main/AGENTS.md) first: how the tool works, the mistakes to avoid, and how to write the fragment in `changelog.d/` that any visible change needs.
+
 ---
 
 ## 📄 License
 
-Distributed under the MIT License. See `LICENSE` for more information.
+Distributed under the MIT License. See [LICENSE](https://github.com/xmehaut/code-assembler-pro/blob/main/LICENSE) for more information.
 
 ---
 

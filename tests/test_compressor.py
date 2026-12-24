@@ -5,8 +5,12 @@ Python compression via stdlib ast is always tested (no external deps).
 Tree-sitter paths are tested via mocks to avoid requiring installed parsers.
 """
 
+import re
 import sys
+import tomllib
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -14,6 +18,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from code_assembler.compressor import CodeCompressor
+from code_assembler.constants import LANGUAGE_MAP
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +235,23 @@ class TestCompressDispatcher(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 class TestParserLoading(unittest.TestCase):
+
+    def test_the_packages_suggested_exist(self):
+        """
+        `pip install tree-sitter-r` was suggested, a name that is free on PyPI:
+        anyone could have published a package under it. Those of compress-all are
+        in uv.lock, so they do exist.
+        """
+        with patch.dict(sys.modules, {"tree_sitter": MagicMock()}), redirect_stdout(StringIO()) as out, \
+                patch("importlib.import_module", side_effect=ImportError):
+            CodeCompressor(list(LANGUAGE_MAP))
+        suggested = {name for names in re.findall(r"pip install (.+)", out.getvalue()) for name in names.split()}
+        self.assertIn("tree-sitter-javascript", suggested)
+        root = Path(__file__).resolve().parent.parent
+        extras = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+        self.assertEqual(suggested - set(extras["compress-all"]), set())
+        locked = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))["package"]
+        self.assertEqual(suggested - {package["name"] for package in locked}, set())
 
     def test_missing_package_reported(self):
         """Missing tree-sitter language package should be recorded, not raise."""

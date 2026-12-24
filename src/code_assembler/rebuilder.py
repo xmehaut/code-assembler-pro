@@ -52,6 +52,9 @@ class CodebaseRebuilder:
         # Code blocks that are in no file, and were not there at the assembly:
         # a file added with another heading than the one expected, maybe
         self.unused: List[UnusedBlock] = []
+        # Files whose block is not in the snapshot any more, but before or after
+        # it: an LLM moved them there, or shows what it removed
+        self.outside: List[str] = []
         # The metadata block is not the one that was written at the assembly
         self.altered = False
         self._written: Dict[Tuple[int, int], str] = {}
@@ -293,6 +296,7 @@ class CodebaseRebuilder:
         """
         self.missing = None
         self.unused = []
+        self.outside = []
         self.altered = False
         if not self._extract_metadata():
             return 0, ["No valid metadata found in the Markdown file. Rebuild impossible."]
@@ -340,6 +344,13 @@ class CodebaseRebuilder:
                         f"Not written: {rel_path}. It is not in the original snapshot, and the "
                         "output directory already has a file of this name.")
                     continue
+
+                if found.outside is not None:
+                    self.outside.append(rel_path)
+                    errors.append(
+                        f"Warning: {rel_path}: the snapshot has no block for it any more. This one is on "
+                        f"line {found.outside}, outside the snapshot. Delete the file if it was removed "
+                        "on purpose.")
 
                 if self.dry_run:
                     print(f"[DRY-RUN] Would create: {target_path}")

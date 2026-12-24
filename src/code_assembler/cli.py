@@ -103,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Reduce source files to what they offer: everything but the bodies "
             "of the functions. Python is always supported via stdlib ast. "
-            "Other languages require: pip install tree-sitter tree-sitter-<lang>. "
+            "Other languages require: pip install \"code-assembler-pro[compress-all]\". "
             "Works with both direct paths and --config."
         )
     )
@@ -211,9 +211,12 @@ def main() -> None:
             if rebuilder.unused:
                 print(f"{EMOJI['error']} {len(rebuilder.unused)} code block(s) or heading(s) not used: "
                       "see the messages above.")
+            if rebuilder.outside:
+                print(f"{EMOJI['error']} {len(rebuilder.outside)} file(s) found outside the snapshot: "
+                      "see the messages above.")
             if rebuilder.altered:
                 print(f"{EMOJI['error']} The metadata block was changed: see the messages above.")
-            if rebuilder.missing != 0 or rebuilder.unused or rebuilder.altered:
+            if rebuilder.missing != 0 or rebuilder.unused or rebuilder.outside or rebuilder.altered:
                 sys.exit(1)
             return
 

@@ -43,6 +43,15 @@ to confirm what you're looking at or how to act on it. A hidden
 file is what `--rebuild` actually parses; the frontmatter is there so you
 don't have to go looking for it.
 
+**4.8.0 is on GitHub only.** Until 4.9.0 is on PyPI, `pip` finds no version for
+the `rebuild:` command, and `pip install code-assembler-pro` gives 4.7.1, which
+refuses the snapshots of 4.8. Install it this way, then run the second half of
+the command:
+
+```bash
+pip install "git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"
+```
+
 Before relying on the content, read the `## Stats` section: it names the
 files that were left out, the paths that were asked for and not found, and
 the files whose text may be wrong because their encoding was guessed or some
@@ -76,7 +85,8 @@ block to a file surrounded by three backticks, use four around the file.
   code in a fence. Give it a path that no other block has. With anything else
   in the heading, such as `(new file)`, the file is not written.
 - **To rename a file**, change the path in its heading.
-- **To delete a file**, remove its heading and its block.
+- **To delete a file**, remove its heading and its block. Don't show it again
+  out of the snapshot: it would be written.
 
 **Copy the metadata block unchanged in the three cases**, without updating its
 list of files. It tells `--rebuild` which files to expect, and holds its own
@@ -175,7 +185,7 @@ If you're touching the public API surface (`assemble_codebase`,
 revision of this file asserted a specific "v5.x: expose this as a Claude
 Skill / MCP tool" plan here; that framing turned out to be premature (the
 trigger for an agent to invoke this proactively is weak — see the design
-discussion referenced in `ROADMAP.md`) and has since been narrowed
+discussion in `ROADMAP.md`, section 3) and has since been narrowed
 considerably. `ROADMAP.md` is the current source of truth on this, not this
 file — don't let the two drift again by restating a roadmap decision here.
 
@@ -255,6 +265,11 @@ tool's own markers in prose):
   of the line before it), and for the headings that name a file but have no
   block. One that isn't recorded was added by an LLM: it is reported, never
   ignored.
+- A document added or modified by an LLM may hold the original content of a
+  file, under its exact heading. The hash would decide for the wrong block, so
+  `_are_examples` looks for these once the originals are found. Not before: a
+  README that leaves a fence open looks the same until then, and an unmodified
+  snapshot must never report anything. Try random ones after any change here.
 - To put the whole snapshot in a code block, an LLM may write an invisible
   character (U+200B…) before the fences inside. `snapshot.py` calls them
   hidden: only a hidden fence closes a block opened by one, so an ordinary

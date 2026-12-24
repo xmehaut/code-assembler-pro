@@ -10,7 +10,7 @@ the result doesn't depend on what Git did to line endings at checkout.
 Uses the code in src/, through the command line, whether or not the
 package is installed; or COMMAND, the `code-assembler` of an installed
 package (see check_package.py). To be replaced by `--verify` once it exists
-(ROADMAP.md, 1.2).
+(ROADMAP.md, 2.3).
 """
 import json
 import os
