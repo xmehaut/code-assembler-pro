@@ -18,6 +18,7 @@ case class Kept5[T](kept6: T) extends Kept1 {
 }
 object Kept8 {
   val kept9 = (x: Int) => hidden(x)
+  val kept12 = (x: Int) => x match { case 1 => hidden(x) }
   val kept10 = (x: Int) => { hidden(x) }
   implicit def kept11(x: Int)(implicit y: Int): Int =
     hidden(x)

@@ -17,7 +17,11 @@ For Python:
 For the others:
 1. the map can be parsed again, without a new error;
 2. it has as many functions as the source;
-3. a change in every body changes no map by a byte.
+3. another body for every function changes no map by a byte;
+4. the map of a map is the same one: an expression that becomes a block, as in
+   `x => x * 2`, changes nothing either.
+In a sample, `hidden` is in every body and nowhere else, and all the other names
+start with `kept`.
 """
 import ast
 import re
@@ -156,20 +160,37 @@ def check_other(source: str, name: str, compressor: CodeCompressor) -> list:
     if len(found) != len(map_found) and not root.has_error:
         problems.append(f"{len(found)} functions, {len(map_found)} in the map")
     change = source.encode("utf-8")
+    comment = f" {COMMENTS.get(language, '/* hidden */')} ".encode()
     for node, body in sorted(found, key=lambda f: f[1].start_byte, reverse=True):
-        # In Scala, a body may go up to the next line
-        end = body.start_byte + len(change[body.start_byte:body.end_byte].rstrip())
-        text = b" + hidden"  # after an expression
+        start, end = body.start_byte, body.end_byte
+        text = change[start:end].rstrip()  # in Scala, a body may go up to the next line
+        end = start + len(text)
+        new = b"another(1)"
         if grammar.header and change[node.start_byte:node.end_byte].endswith(b"end"):
-            end = node.end_byte - len(b"end")
-            text = f" {COMMENTS[language]} ".encode()
-        elif change[body.start_byte:end].endswith(b"}"):
-            end -= 1
-            text = f" {COMMENTS.get(language, '/* hidden */')} ".encode()
-        change = change[:end] + text + change[end:]
+            start = end = node.end_byte - len(b"end")
+            new = comment
+        elif body == node or text.startswith(b"try"):  # a lambda, with its parameters
+            start = end = end - 1
+            new = comment
+        elif text.startswith(b"{") and node.type not in ("method", "singleton_method"):
+            new = b"{" + comment + b"}"
+        else:  # an expression, with its operator in Kotlin and C#
+            start += len(re.match(rb"(=>?)?", text).group())
+        change = change[:start] + new + change[end:]
     if compressor.map(change.decode("utf-8"), name).text != result.text:
         problems.append("the map changes with the bodies")
+    if compressor.map(result.text, name).text != result.text:
+        problems.append("the map of the map is not the same")
     return problems
+
+
+def check_sample(path: Path, compressor: CodeCompressor) -> list:
+    """What the grammar table does not know can't be seen by the other checks."""
+    source = path.read_text(encoding="utf-8")
+    text = compressor.map(source, path.name).text
+    lost = set(re.findall(r"(?i)kept\d+", source)) - set(re.findall(r"(?i)kept\d+", text))
+    problems = [f"lost: {', '.join(sorted(lost))}"] if lost else []
+    return problems + ["a body is left"] * ("hidden" in text)
 
 
 def main() -> int:
@@ -202,7 +223,8 @@ def main() -> int:
                     files["python, not valid"] += 1
                     continue
             files[language] += 1
-            for problem in check(source, path.name, compressor):
+            for problem in check(source, path.name, compressor) + (
+                    check_sample(path, compressor) if directory == SAMPLES else []):
                 failed += 1
                 print(f"{path}: {problem}")
     print(", ".join(f"{language}: {count} files" for language, count in sorted(files.items())))

@@ -25,6 +25,7 @@ abstract class Kept4 extends Base implements Kept5
 trait Kept10 { function kept11() { hidden(); } }
 
 $kept12 = function (int $x) use ($kept14): int { return hidden($x); };
+$kept16 = fn(int $x): int => match ($x) { 1 => hidden($x), default => 0 };
 $kept13 = fn(int $x): int => hidden($x);
 ?>
 <p>kept15</p>

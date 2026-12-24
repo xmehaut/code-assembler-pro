@@ -63,10 +63,14 @@ class Grammar:
     package: str
     functions: Dict[str, str]
     entry: str = "language"  # the function of the package that gives the grammar
-    # Instead of a body between braces, and of one that is a mere expression.
-    # Both are valid code, so that a map can be parsed again.
+    # What replaces a body is valid code, so that a map can be parsed again:
+    # inside its braces, and instead of one that is a mere expression. It is then
+    # a block too, where the language allows it: `x => x * 2` may become
+    # `x => { ... }` without any change in what the file offers.
     block: str = " /* ... */ "
-    expression: str = "{}"
+    expression: str = "{ /* ... */ }"
+    # The same, for the bodies of some type that can't be a block
+    expressions: Dict[str, str] = field(default_factory=dict)
     # Where the body starts, if there are no braces but a final "end"
     header: Tuple[str, ...] = ()
     # The parameters of a lambda are inside its braces: they end here
@@ -104,9 +108,7 @@ GRAMMARS: Dict[str, Grammar] = {
         "block": "",
     }),
     "c": Grammar("tree_sitter_c", _with_body("function_definition")),
-    # An expression: `try { ... } catch { ... }` as the body of a function
-    "cpp": Grammar("tree_sitter_cpp", _with_body("function_definition", "lambda_expression"),
-                   expression="{ /* ... */ }"),
+    "cpp": Grammar("tree_sitter_cpp", _with_body("function_definition", "lambda_expression")),
     "csharp": Grammar("tree_sitter_c_sharp", {
         **_with_body("method_declaration", "constructor_declaration", "destructor_declaration",
                      "operator_declaration", "conversion_operator_declaration",
@@ -114,7 +116,7 @@ GRAMMARS: Dict[str, Grammar] = {
         "anonymous_method_expression": "block",
         "property_declaration": "arrow_expression_clause",
         "indexer_declaration": "arrow_expression_clause",
-    }, expression="default"),
+    }, expressions={"arrow_expression_clause": "default"}),  # a member: `int F() => 1`
     "php": Grammar("tree_sitter_php", _with_body(
         "function_definition", "method_declaration", "anonymous_function",
         "anonymous_function_creation_expression", "arrow_function", "property_hook"),
@@ -435,8 +437,12 @@ def _body_edit(node: Any, body: Any, source: bytes, grammar: Grammar) -> _Edit:
     while body != node and len(body.named_children) == 1 and body.children[0].type in ("block",):
         body = body.children[0]
 
+    # Not those of an object, or of a C# `switch`
+    has_braces = bool(body.children) and body.children[-1].type == "}" and (
+        body == node or body.children[0].type == "{" and body.type != "hash")
+
     if grammar.header:
-        last = (body if body.children and body.children[-1].type in ("end", "}") else node).children[-1]
+        last = (body if has_braces or body.type == "do_block" else node).children[-1]
         if last.type in ("end", "}"):
             if last.parent != node or node.type == "lambda":
                 start = body.children[0].end_byte
@@ -450,8 +456,8 @@ def _body_edit(node: Any, body: Any, source: bytes, grammar: Grammar) -> _Edit:
                 replacement += text[:len(text) - len(text.lstrip())].decode("utf-8")
             return start, last.start_byte, replacement.encode("utf-8")
 
-    opening = next((child for child in body.children if child.type == "{"), None)
-    if opening is not None and body.children[-1].type == "}":
+    if has_braces:
+        opening = next(child for child in body.children if child.type == "{")
         arrow = next((child for child in body.children if child.type in grammar.arrows), opening)
         return arrow.end_byte, body.children[-1].start_byte, grammar.block.encode("utf-8")
 
@@ -465,4 +471,5 @@ def _body_edit(node: Any, body: Any, source: bytes, grammar: Grammar) -> _Edit:
         start = before.end_byte if before is not None else body.start_byte
     # In Scala, a body without braces goes to the end of the line, and further
     end = body.start_byte + len(source[body.start_byte:body.end_byte].rstrip())
-    return start, end, f" {grammar.expression}".encode("utf-8")
+    replacement = grammar.expressions.get(body.type, grammar.expression)
+    return start, end, f" {replacement}".encode("utf-8")

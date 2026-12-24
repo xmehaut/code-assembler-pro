@@ -21,6 +21,8 @@ public abstract class Kept1 implements Kept2 {
     Function<Integer, Integer> kept6 = x -> hidden(x);
     Function<Integer, Integer> kept7 = (x) -> { return hidden(x); };
 
+    Function<Integer, Integer> kept13 = x -> switch (x) { case 1 -> hidden(x); default -> 0; };
+
     enum Kept8 {
         A { int kept9() { return hidden(); } };
         abstract int kept9();

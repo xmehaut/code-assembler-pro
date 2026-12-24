@@ -26,5 +26,8 @@ public abstract class Kept2 : Base
     public static implicit operator int(Kept2 kept14) => hidden(kept14);
     Func<int, int> kept15 = x => hidden(x);
     Func<int, int> kept16 = (x) => { return hidden(x); };
+    Func<int, int> kept18 = x => x switch { 1 => hidden(x), _ => 0 };
+    Func<int, object> kept19 = x => new { A = hidden(x) };
+    public int Kept20(int x) => x switch { 1 => hidden(x), _ => 0 };
     Action kept17 = delegate { hidden(); };
 }

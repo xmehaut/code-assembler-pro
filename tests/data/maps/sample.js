@@ -1,4 +1,4 @@
-// `hidden` is in every body, and nowhere else
+// See .github/scripts/check_maps.py for these names
 import { a } from "./a.js";
 const kept1 = 3;
 function kept2(x, y) { return hidden(x); }
@@ -9,7 +9,9 @@ function* kept3() {
 const kept4 = (x) => { return hidden(x); };
 const kept5 = x => hidden(x);
 const kept6 = async (x) =>
+  // a comment of the body
   hidden(x);
+const kept18 = () => class { m() { return hidden(); } };
 const kept7 = function (x) {
   function inner() { return hidden(x); }
   return inner;

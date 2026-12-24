@@ -11,6 +11,8 @@ module Kept2
 
     def self.kept5(x) = hidden(x)
 
+    def kept14(x) = { a: hidden(x) }
+
     def kept6; hidden; end
 
     def kept7

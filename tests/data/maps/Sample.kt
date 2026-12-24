@@ -19,6 +19,7 @@ abstract class Kept1(val kept2: Int) : Base() {
         fun kept8() { hidden() }
     }
 }
+fun kept13(x: Int): Int = when (x) { 1 -> hidden(x); else -> 0 }
 val kept9 = { x: Int -> hidden(x) }
 val kept10 = fun(x: Int): Int { return hidden(x) }
 val kept11 by lazy { hidden() }

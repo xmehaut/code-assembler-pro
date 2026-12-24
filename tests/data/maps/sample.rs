@@ -17,6 +17,7 @@ pub async fn kept6<T: fmt::Debug>(x: T) -> T where T: Clone { hidden(x) }
 pub const fn kept7(x: i32) -> i32 { hidden(x) }
 static KEPT8: fn(i32) -> i32 = |x| hidden(x);
 static KEPT9: fn(i32) -> i32 = |x: i32| -> i32 { hidden(x) };
+static KEPT12: fn(i32) -> i32 = |x| match x { 1 => hidden(x), _ => 0 };
 mod kept10 {
     pub fn kept11() { hidden() }
 }
