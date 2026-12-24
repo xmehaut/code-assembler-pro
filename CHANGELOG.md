@@ -4,6 +4,8 @@
 
 ## [4.8.0] - 2026-12-24
 
+Not published on PyPI: the next version there is 4.9.0.
+
 ### Added
 
 - A warning names the exclusion patterns you gave that excluded nothing.
