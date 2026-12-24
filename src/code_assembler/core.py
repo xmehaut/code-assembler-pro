@@ -232,7 +232,7 @@ class CodebaseAssembler:
             for key, reason in list(self.walker.left_out.items())[reported:]:
                 if reason != "permission denied":
                     warn(f"{key}: left out of the snapshot: {reason}.")
-                self.stats.skip_file(key, reason)
+                self.stats.skip_file(key, reason, key in self.walker.directories_left_out)
                 reported += 1
 
         for found in self.walker.walk(paths):

@@ -117,7 +117,7 @@ def code_maps(
         paths=paths, extensions=extensions, exclude_patterns=exclude_patterns or [],
         recursive=recursive, use_default_excludes=use_default_excludes,
         max_file_size_mb=max_file_size_mb, include_readmes=False, show_progress=False)
-    found = read_sources({"": config})
+    found = read_sources({"": config}, writes=False)
     for pattern in found.unused_patterns[""]:
         warn(f'the exclusion pattern "{pattern}" excluded nothing.')
     maps = map_files(found.files, lambda source: _LEVELS[docstrings])

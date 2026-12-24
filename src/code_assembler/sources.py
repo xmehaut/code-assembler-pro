@@ -88,10 +88,12 @@ def _read(config: AssemblerConfig, walker: SourceWalker) -> Tuple[List[Source], 
     return list(files.values()), left_out
 
 
-def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = ()) -> Sources:
+def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (),
+                 writes: bool = True) -> Sources:
     """
     The files of the configs, each one once. `configs` is {module: config},
     or {"": config} without modules. What is left out is named on stderr.
+    `writes` is False if the caller writes nothing: its errors don't say it.
 
     Raises ValueError if a module fails, if there is no file, or if the files
     have no directory in common to be named from.
@@ -107,7 +109,8 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
         if module and walker.missing:  # as MODULES_SPEC §10 has it
             raise ValueError(f"{prefix}path(s) not found: {', '.join(walker.missing)}")
         if not found:
-            raise ValueError(prefix + walker.why_nothing(f"`{key}`: {why}" for key, why in dropped.items()))
+            raise ValueError(prefix + walker.why_nothing(
+                (f"`{key}`: {why}" for key, why in dropped.items()), writes))
         # On the screen only: such a path may be outside the project
         for path, reason in walker.not_used.items():
             warn(f'{prefix}"{path}" {reason}.')
@@ -135,7 +138,8 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
             del files[key]
     warn_grouped("Left out", left_out)
     if not files:
-        raise ValueError("No file to assemble, so nothing was written: every name is refused")
+        nothing = ", so nothing was written" if writes else ""
+        raise ValueError(f"No file to assemble{nothing}: every name is refused")
 
     first = next(iter(files.values()))
     climb = first.key.count("/") - first.name.count("/")

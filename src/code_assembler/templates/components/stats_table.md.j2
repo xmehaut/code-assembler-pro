@@ -11,7 +11,8 @@ Asked for, but not found: {{ missing_paths | length }} path(s)
 {% endif %}
 {% if skipped_files %}
 
-Skipped, not in this document: {{ skipped_files | length }} file(s)
+Skipped, not in this document: {{ skipped_files | length - skipped_directories }} file(s){% if skipped_directories %}, {{ skipped_directories }} directory(ies){% endif %}
+
 
 {% for file in skipped_files %}
 - {{ file }}

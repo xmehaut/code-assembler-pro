@@ -169,6 +169,7 @@ class MarkdownFormatter:
             "exclude_patterns": config.exclude_patterns[:10],
             "missing_paths": stats.missing_paths,
             "skipped_files": stats.skipped_files,
+            "skipped_directories": stats.skipped_directories,
             "doubtful_files": stats.doubtful_files,
             "whole_files": stats.whole_files,
             "partial_files": stats.partial_files,

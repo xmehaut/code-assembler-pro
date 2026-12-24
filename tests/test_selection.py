@@ -157,6 +157,20 @@ class TestTheSameFileUnderAnotherName(ProjectTestCase):
 
 
 class TestLinksThatLeadBack(ProjectTestCase):
+    def test_a_link_is_not_counted_as_a_file(self):
+        self.write("src/a.py")
+        make_directory_link(self.project / "src/loop", "..")
+        document, _ = self.assemble()
+        self.assertIn("Skipped, not in this document: 0 file(s), 1 directory(ies)", document)
+
+    def test_a_directory_left_out_does_not_hide_why_there_is_nothing(self):
+        self.write("src/a.py")
+        make_directory_link(self.project / "src/loop", "..")
+        with self.assertRaises(ValueError) as raised:
+            self.assemble(extensions=[".ts"])
+        self.assertIn('no .ts file in "."', str(raised.exception))
+        self.assertIn("a link to a directory it is in", str(raised.exception))
+
     def test_a_link_to_a_directory_it_is_in_is_not_followed(self):
         self.write("src/a.py")
         make_directory_link(self.project / "src/loop", "..")

@@ -148,6 +148,15 @@ class TestFilesThatCantBeRead(ProjectTestCase):
         self.assertIn("a guess", err)
 
 
+class TestNothingToMap(ProjectTestCase):
+    def test_the_error_does_not_speak_of_writing(self):
+        self.write("a.py")
+        with self.assertRaises(ValueError) as raised:
+            self.maps(extensions=(".ts",))
+        self.assertIn("No file to assemble: no .ts file", str(raised.exception))
+        self.assertNotIn("written", str(raised.exception))
+
+
 class TestSources(ProjectTestCase):
     def config(self, paths, **kwargs):
         return AssemblerConfig(paths=paths, extensions=[".py"], show_progress=False, **kwargs)
