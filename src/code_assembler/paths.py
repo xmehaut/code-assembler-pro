@@ -164,3 +164,11 @@ def reason_to_refuse(path: str) -> Optional[str]:
         # Windows would write it in a hidden stream of another file
         return "Windows doesn't allow a colon in a file name"
     return None
+
+
+def markdown_code(name: str) -> str:
+    """A name as inline code in Markdown, whatever it holds."""
+    name = re.sub(r"[\x00-\x1f\x7f\x85\u2028\u2029]", lambda m: f"\\x{ord(m.group()):02x}", name)
+    ticks = "`" * (max(map(len, re.findall("`+", name)), default=0) + 1)
+    pad = " " if "`" in name else ""
+    return f"{ticks}{pad}{name}{pad}{ticks}"
