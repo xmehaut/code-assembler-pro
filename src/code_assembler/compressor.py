@@ -77,7 +77,8 @@ class Grammar:
     arrows: FrozenSet[str] = frozenset()
     # {node: children that hold the bodies}: it is then not a body itself
     accessors: Dict[str, FrozenSet[str]] = field(default_factory=dict)
-    # A definition without parameters is not a function: see `_has_parameters`
+    # C and C++: what the parser takes for a definition may be none (see
+    # `_is_definition`), and it may miscount braces (see `_is_closed_too_late`)
     needs_parameters: bool = False
     # An `#if` may cut an expression in two: see `_is_cut`
     may_be_cut: bool = False
@@ -294,7 +295,7 @@ class CodeCompressor:
     def _read(self, source: bytes, language: str) -> Reading:
         root = self.parsers[language].parse(source).root_node
         left: List[Any] = []
-        functions = list(treesitter_functions(root, GRAMMARS[language], left))
+        functions = list(treesitter_functions(source, root, GRAMMARS[language], left))
         return Reading(language, root, functions, left)
 
     def _treesitter_map(self, content: str, file_path: str) -> Compressed:
@@ -478,21 +479,23 @@ def _hide_macros(source: bytes) -> bytes:
 
 
 def treesitter_functions(
-        root: Any, grammar: Grammar, left: Optional[List[Any]] = None) -> Iterator[Tuple[Any, Any]]:
+        source: bytes, root: Any, grammar: Grammar, left: List[Any]) -> Iterator[Tuple[Any, Any]]:
     """
     (node, body) of the functions that are not in the body of another one.
 
     What looks like a function but must stay in the map is added to `left`.
     """
-    left = [] if left is None else left
     nodes = [root]
     while nodes:
         node = nodes.pop()
         body = _body_of(node, grammar)
-        if (body is not None and grammar.needs_parameters and node.type == "function_definition"
-                and not _has_parameters(node)):
+        is_c_definition = grammar.needs_parameters and node.type == "function_definition"
+        if body is not None and is_c_definition and not _is_definition(node):
             left.append(node)
             body = None  # what it holds is not the body of a function
+        elif body is not None and is_c_definition and _is_closed_too_late(source, node, body):
+            left.append(node)
+            body = None  # it holds what follows the function
         elif body is not None and _is_unclosed(body):
             left.append(node)
             body = None  # it goes to the end of the file, with what follows
@@ -502,6 +505,47 @@ def treesitter_functions(
             yield node, body
         if body is not node:
             nodes += [child for child in node.children if child != body]
+
+
+# Before a name in parentheses, they don't make a function
+_NOT_MACROS = (b"namespace", b"class", b"struct", b"union", b"enum")
+
+
+def _is_definition(node: Any) -> bool:
+    """
+    Whether a `function_definition` of C or C++ is one. It declares parameters,
+    or it is made by a macro: in `TEST_IMPL(ref) {`, C sees a type and a name in
+    parentheses, and C++ a function without a type. Such a macro followed by
+    `;`, as in `DEFINE_STRUCT(foo) { int a; };`, declares something else.
+    """
+    declarator = node.child_by_field_name("declarator")
+    kind = node.child_by_field_name("type")
+    in_c = (declarator is not None and declarator.type == "parenthesized_declarator"
+            and kind is not None and kind.type == "type_identifier" and kind.text not in _NOT_MACROS)
+    in_cpp = (kind is None and declarator is not None and declarator.type == "function_declarator"
+              and declarator.child_by_field_name("declarator").type == "identifier")
+    outer = node.parent
+    while outer.type.startswith("preproc"):
+        outer = outer.parent
+    if outer.type == "field_declaration_list":
+        in_cpp = False  # a constructor, then a stray `;`
+    after = node.next_sibling
+    if (in_c or in_cpp) and after is not None and after.start_byte == node.end_byte and after.text[:1] == b";":
+        return False
+    return in_c or _has_parameters(node)
+
+
+def _is_closed_too_late(source: bytes, node: Any, body: Any) -> bool:
+    """
+    A body that the parser did not understand, with a `}` alone on its line, at
+    the indentation of the function, before its end: that was the end. An `#if`
+    that opens a brace in each branch does this.
+    """
+    if not body.has_error:
+        return False
+    line = source[source.rfind(b"\n", 0, node.start_byte) + 1:node.start_byte + 1]
+    closing = line[:len(line) - len(line.lstrip(b" \t"))] + b"}"
+    return any(inner.rstrip() == closing for inner in body.text.split(b"\n")[1:-1])
 
 
 def _has_parameters(node: Any) -> bool:

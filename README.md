@@ -230,7 +230,8 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
     ...
 ```
 
-- **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte.
+- **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte,
+  unless the file is said to be partial.
   In the other languages, a body becomes `{ /* ... */ }`, even if it is a mere expression (`x => x * 2`), wherever that
   is valid code.
 - **`--compress-level summaries`** keeps only the first line of each docstring, in Python: the map of a
