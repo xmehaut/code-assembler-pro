@@ -11,7 +11,10 @@ would convert line endings without saying so, differently on each system.
 """
 
 import codecs
+import os
 import re
+import shutil
+import stat
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -271,12 +274,62 @@ def read_file_head(file_path: str, max_lines: int) -> str:
 
 def write_file_content(file_path: str, content: str, encoding: str = 'utf-8') -> bool:
     """
-    Write content to a file.
+    Write content to a file, with `write_whole`. False if it fails.
     """
     try:
-        with open(file_path, 'w', encoding=encoding) as f:
-            f.write(content)
+        write_whole(file_path, content, encoding)
         return True
     except Exception as e:
         print(f"[ERROR] Error writing file {file_path}: {e}")
         return False
+
+
+def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
+    """
+    Write a file beside itself, then put it in place: an error leaves the
+    previous one as it was. It keeps its permissions, and a link stays a link.
+
+    Written directly, as `open` does, if it is not a regular file (/dev/stdout)
+    or if nothing can be created beside it. Raises OSError or UnicodeError.
+    """
+    target = os.path.realpath(path)
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        mode = None
+    stream = os.path.abspath(path).startswith(("/dev/", "/proc/"))
+    # A file that can't be written must not be replaced either
+    read_only = mode is not None and not os.access(path, os.W_OK)
+    temporary = None
+    if not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
+        temporary = _create_beside(target)
+    if temporary is None:
+        with open(path, "w", encoding=encoding) as f:
+            f.write(content)
+        return
+
+    name, descriptor = temporary
+    try:
+        with open(descriptor, "w", encoding=encoding) as f:
+            f.write(content)
+        if mode is not None:
+            shutil.copymode(target, name)
+        os.replace(name, target)
+    except BaseException:
+        if os.path.exists(name):
+            os.remove(name)
+        raise
+
+
+def _create_beside(target: str) -> Optional[Tuple[str, int]]:
+    """A new file next to `target`, open: `<target>.tmp`, unless there is one
+    already, which is not ours to replace. None if nothing can be created."""
+    for number in range(10):
+        name = f"{target}.{number}.tmp" if number else f"{target}.tmp"
+        try:
+            return name, os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            continue
+        except OSError:
+            break
+    return None

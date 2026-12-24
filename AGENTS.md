@@ -386,6 +386,14 @@ sends to an LLM what was meant to stay private.
 **No empty snapshot.** `assemble()` raises if there is no file to assemble,
 and says why (`_why_nothing`). An empty delta is a result.
 
+**A file that the run writes is never taken,** nor the snapshot of `--since`:
+`SourceWalker` compares real paths. A new output must be given to it. A link to
+a directory that holds it is not opened, and a name that is not UTF-8 is left
+out: the three are in `left_out`, so under *Stats* and on stderr.
+
+**Write an output with `write_whole` (file_io.py),** beside itself then in
+place, so that an error never damages the previous one.
+
 **A file is assembled once, whatever the paths given.** With `. src`,
 `SourceWalker._is_new` (selection.py) skips the second visit. Two copies would make `files:`
 wrong, which `--rebuild` compares with the metadata, and an LLM could edit

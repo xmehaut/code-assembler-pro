@@ -1,0 +1,1 @@
+The file being written is never assembled, in a batch those of all the modules, and neither is the snapshot given to `--since`: it is named under *Stats*. Run twice in a directory with its `.md` files, the second snapshot held the first one, and `--since` listed the old snapshot as added.

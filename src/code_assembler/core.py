@@ -10,7 +10,7 @@ import os
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .analyzers import ArchitectureAnalyzer
 from .config import AssemblerConfig, FileEntry, CodebaseStats
@@ -38,13 +38,16 @@ def _display_path(file_path: str) -> str:
 class CodebaseAssembler:
     """Main assembler class that orchestrates codebase consolidation."""
 
-    def __init__(self, config: AssemblerConfig, since: Optional[str] = None):
+    def __init__(self, config: AssemblerConfig, since: Optional[str] = None,
+                 other_outputs: Iterable[str] = ()):
         """
         Initialize the assembler.
 
         Args:
             config: Configuration for the assembly process.
             since: Path to a previous .md snapshot for delta analysis.
+            other_outputs: Files that the same batch writes. Neither they nor
+                the output are ever assembled.
         """
         self.config = config
         self.since = since
@@ -57,7 +60,7 @@ class CodebaseAssembler:
         # {key: hash of the text in the snapshot, or None if it isn't all of the
         # original file, so that `--rebuild` won't recognize it}
         self._contents: Dict[str, Optional[int]] = {}
-        self.walker = SourceWalker(config)
+        self.walker = SourceWalker(config, [config.output_file, *other_outputs], snapshot=since)
 
         # Compression (v4.5) — initialised once so parsers load a single time
         self.compressor = None
@@ -227,6 +230,8 @@ class CodebaseAssembler:
             """What the walk could not open, at its place among the others."""
             nonlocal reported
             for key, reason in list(self.walker.left_out.items())[reported:]:
+                if reason != "permission denied":
+                    warn(f"{key}: left out of the snapshot: {reason}.")
                 self.stats.skip_file(key, reason)
                 reported += 1
 
@@ -351,23 +356,29 @@ def _warn_about_patterns(unused: List[str], where: str = "") -> None:
 
 def _assembler_for(
         output: str = "codebase.md", since: Optional[str] = None,
-        exclude_patterns: Optional[List[str]] = None, **kwargs) -> CodebaseAssembler:
+        exclude_patterns: Optional[List[str]] = None, other_outputs: Iterable[str] = (),
+        **kwargs) -> CodebaseAssembler:
     if 'output_file' in kwargs:
         output = kwargs.pop('output_file')
     return CodebaseAssembler(AssemblerConfig(
-        exclude_patterns=exclude_patterns or [], output_file=output, **kwargs), since=since)
+        exclude_patterns=exclude_patterns or [], output_file=output, **kwargs),
+        since=since, other_outputs=other_outputs)
 
 
 def _assemble_to_file(assembler: CodebaseAssembler) -> str:
-    from .file_io import write_file_content
-
     config = assembler.config
     content = assembler.assemble()
-    if not write_file_content(config.output_file, content):
-        raise OSError(f"Failed to write output file: {config.output_file}")
+    _write_output(config.output_file, content)
     if config.show_progress:
         print(f"\n{EMOJI['floppy']} Saved: {config.output_file}\n")
     return content
+
+
+def _write_output(path: str, content: str) -> None:
+    from .file_io import write_file_content
+
+    if not write_file_content(path, content):
+        raise OSError(f"Failed to write output file: {path}")
 
 
 def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
@@ -442,7 +453,9 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
             depends_on = module_config.pop("depends_on", [])
             description = module_config.get("description")
 
-            assembler = _assembler_for(paths=paths, output=output, **module_config)
+            assembler = _assembler_for(
+                paths=paths, output=output,
+                other_outputs=[other["output"] for other in resolved.values()], **module_config)
             _assemble_to_file(assembler)
 
             written = Path(output).read_text(encoding='utf-8')
@@ -495,7 +508,7 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         output_path = Path(info["output"])
         content = output_path.read_text(encoding='utf-8')
         patched = frontmatter_re.sub(lambda _match: new_frontmatter, content, count=1)
-        output_path.write_text(patched, encoding='utf-8')
+        _write_output(info["output"], patched)
 
     return {"succeeded": succeeded, "failed": failed}
 

@@ -13,7 +13,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Set
 
 from .config import AssemblerConfig
 from .constants import README_FILENAMES
-from .paths import file_key, path_from_here
+from .paths import file_key, path_from_here, readable
 from .utils import excluding_patterns, should_exclude
 
 
@@ -33,8 +33,15 @@ class SourceWalker:
     what `walk` has just yielded, or a path under the same one given.
     """
 
-    def __init__(self, config: AssemblerConfig):
+    def __init__(self, config: AssemblerConfig, outputs: Iterable[str] = (),
+                 snapshot: Optional[str] = None):
+        """`outputs` are the files being written, and `snapshot` the one given
+        to `--since`: none of them is ever taken."""
         self.config = config
+        self._outputs = {self._real(path) for path in outputs if path}
+        self._snapshot = self._real(snapshot) if snapshot else None
+        self.outputs_met: List[str] = []    # keys of those the last walk left out
+        self._open: List[str] = []          # real paths of the directories being walked
         self.left_out: Dict[str, str] = {}  # {key: reason}, met by the last walk
         self.missing: List[str] = []        # keys of the paths given that don't exist
         self.not_used: Dict[str, str] = {}  # {path given: why it is not used}
@@ -61,7 +68,7 @@ class SourceWalker:
                 self._walk_from(path)
             if not os.path.exists(path):
                 self.not_used[given] = "not found"
-                self.missing.append(file_key(path_from_here(path)) if path else '""')
+                self.missing.append(readable(file_key(path_from_here(path))) if path else '""')
             elif os.path.isdir(path) and (pattern := self._excluded_by(path)):
                 self.not_used[given] = f'excluded by the pattern "{pattern}"'
             else:
@@ -77,16 +84,18 @@ class SourceWalker:
         What was seen belongs to the call: the walk can be made again.
         """
         self._seen, self._excluded_names, self.left_out = set(), [], {}
+        self.outputs_met = []
         for path in paths:
             self._walk_from(path)
             if os.path.isfile(path):
-                if self._matches(Path(path)) and self._is_new(path):
+                if self._matches(Path(path)) and self._can_be_taken(path) and self._is_new(path):
                     yield Found("file", path, self.key(path), 0)
-            elif os.path.isdir(path) and self._is_new(path):
+            elif os.path.isdir(path) and self._has_utf8_name(path) and self._is_new(path):
                 # A path given has its own header, like a directory found in
                 # one: without it, the files directly in "examples" or "tests"
                 # showed at the top of the table of contents.
                 yield Found("directory", path, self.key(path), 0)
+                self._open = [self._real(path)]
                 yield from self._walk_directory(path, 1)
 
     def try_next_readme(self) -> None:
@@ -152,6 +161,40 @@ class SourceWalker:
         self._seen.add(key)
         return True
 
+    @staticmethod
+    def _real(path: str) -> str:
+        return os.path.normcase(os.path.realpath(path))
+
+    def _has_utf8_name(self, path: str) -> bool:
+        """A snapshot is in UTF-8: it can't name a file whose name is not."""
+        key = self.key(path)
+        if readable(key) == key:
+            return True
+        self.left_out[readable(key)] = "its name is not UTF-8"
+        return False
+
+    def _can_be_taken(self, path: str) -> bool:
+        """Not a file that the run is writing, or comparing with: it would hold
+        itself, or show as added to its own delta."""
+        real = self._real(path)
+        if real in self._outputs:
+            reason = "it is the file being written"
+        elif real == self._snapshot:
+            reason = "it is the snapshot given to --since"
+        else:
+            return self._has_utf8_name(path)
+        key = readable(self.key(path))
+        if key not in self.left_out:
+            self.left_out[key] = reason
+            self.outputs_met.append(key)
+        return False
+
+    def _leads_back(self, real: str) -> bool:
+        """Whether a directory is, or holds, one of those being walked: a link
+        to it would be followed for ever."""
+        holds = os.path.join(real, "")
+        return any(opened == real or opened.startswith(holds) for opened in self._open)
+
     def _excluded_by(self, path: str) -> Optional[str]:
         """
         The pattern that excludes a file or directory met in the walk, or None.
@@ -175,7 +218,7 @@ class SourceWalker:
         before can't be read."""
         for name in README_FILENAMES:
             path = os.path.join(dir_path, name)
-            if os.path.exists(path) and not self._excluded_by(path):
+            if os.path.exists(path) and not self._excluded_by(path) and self._can_be_taken(path):
                 self._next_readme = False
                 yield Found("readme", path, self.key(path), depth)
                 if not self._next_readme:
@@ -191,15 +234,21 @@ class SourceWalker:
             for item in items:
                 if self._excluded_by(str(item)):
                     if item.is_dir():
-                        self._excluded_names.append(f"{item.name}/")
+                        self._excluded_names.append(f"{readable(item.name)}/")
                     elif self._matches(item):
-                        self._excluded_names.append(item.name)
+                        self._excluded_names.append(readable(item.name))
                     continue
                 if item.is_file() and self._matches(item):
-                    if self._is_new(str(item)):
+                    if self._can_be_taken(str(item)) and self._is_new(str(item)):
                         yield Found("file", str(item), self.key(str(item)), depth)
-                elif item.is_dir() and self.config.recursive and self._is_new(str(item)):
-                    yield Found("directory", str(item), self.key(str(item)), depth)
-                    yield from self._walk_directory(str(item), depth + 1)
+                elif item.is_dir() and self.config.recursive and self._has_utf8_name(str(item)):
+                    real = self._real(str(item))
+                    if self._leads_back(real):
+                        self.left_out[self.key(str(item))] = "a link to a directory it is in"
+                    elif self._is_new(str(item)):
+                        self._open.append(real)
+                        yield Found("directory", str(item), self.key(str(item)), depth)
+                        yield from self._walk_directory(str(item), depth + 1)
+                        self._open.pop()
         except PermissionError:
             self.left_out[self.key(str(current_path))] = "permission denied"
