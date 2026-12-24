@@ -126,6 +126,28 @@ class TestCodeMaps(ProjectTestCase):
             self.maps(paths=["nope"])
 
 
+class TestFilesThatCantBeRead(ProjectTestCase):
+    REASON = "it is not a text, or its encoding is unknown"
+
+    def test_a_file_of_code_that_is_not_a_text_is_named(self):
+        self.write("a.py")
+        self.write("null.py", "x = 1\n\x00\n")
+        self.write("bin.py", bytes(range(256)) * 4)
+        self.write("data.json", b"\x00\x01")
+        maps, err = self.maps(extensions=(".py", ".json"))
+        self.assertIn("No map for `bin.py`, `null.py`: open the files.", maps["."])
+        self.assertIn(f"No map, {self.REASON}: bin.py, null.py.", err)
+        self.assertNotIn("data.json", err)
+
+    def test_a_guessed_encoding_is_said(self):
+        self.write("latin.py", ("# " + "Déjà réglé, très bien à côté. " * 20 + "\nx = 1\n")
+                   .encode("cp1252"))
+        maps, err = self.maps()
+        self.assertIn("x = 1", maps["."])
+        self.assertIn("latin.py: not UTF-8, read as ", err)
+        self.assertIn("a guess", err)
+
+
 class TestSources(ProjectTestCase):
     def config(self, paths, **kwargs):
         return AssemblerConfig(paths=paths, extensions=[".py"], show_progress=False, **kwargs)

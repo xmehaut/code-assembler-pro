@@ -14,11 +14,14 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 from .compressor import CodeCompressor
 from .config import AssemblerConfig
-from .constants import DEFAULT_MAX_FILE_SIZE_MB, LANGUAGE_MAP
+from .constants import DATA_LANGUAGES, DEFAULT_MAX_FILE_SIZE_MB, LANGUAGE_MAP
+from .file_io import describe_doubt
 from .paths import markdown_code
 from .snapshot import fence_for
 from .sources import Source, read_sources
 from .utils import warn, warn_grouped
+
+_NOT_TEXT = "it is not a text, or its encoding is unknown"
 
 _LEVELS = {"full": "signatures", "first_line": "summaries"}
 
@@ -29,7 +32,7 @@ _INTRO = ("What each file offers: imports, constants, signatures and docstrings.
 @dataclass(frozen=True)
 class FileMap:
     """`text` is None if the file has no map. `reason` says why, but not for
-    what has none by nature: a document, data, or what is not a text."""
+    what has none by nature: a document, data, an image."""
     text: Optional[str] = None
     reason: Optional[str] = None
     partial: bool = False
@@ -42,7 +45,13 @@ def map_files(sources: Iterable[Source], level_of: Callable[[Source], str]) -> D
     maps = {}
     for source in sources:
         maps[source.name] = FileMap()
-        if source.text is None or compressor.is_data(source.text, source.name):
+        if source.text is None:
+            # A file of code that can't be read must not just be missing
+            language = LANGUAGE_MAP.get(Path(source.name).suffix.lower())
+            if language and language not in DATA_LANGUAGES:
+                maps[source.name] = FileMap(reason=_NOT_TEXT)
+            continue
+        if compressor.is_data(source.text, source.name):
             continue
         compressor.level = level_of(source)
         found = compressor.map(source.text, source.name)
@@ -112,6 +121,9 @@ def code_maps(
     for pattern in found.unused_patterns[""]:
         warn(f'the exclusion pattern "{pattern}" excluded nothing.')
     maps = map_files(found.files, lambda source: _LEVELS[docstrings])
+    for source in found.files:
+        if maps[source.name].text is not None and (doubt := describe_doubt(source.decoded)):
+            warn(f"{source.name}: {doubt}.")
     warn_grouped("No map", {name: m.reason for name, m in maps.items() if m.reason})
     warn_grouped("Bodies may be left in the map", {
         name: "the parser did not understand everything" for name, m in maps.items() if m.partial})
