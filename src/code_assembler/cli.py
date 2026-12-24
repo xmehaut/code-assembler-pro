@@ -103,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Reduce source files to their structural skeleton "
             "(signatures + docstrings). Python is always supported via stdlib ast. "
-            "Other languages require: pip install tree-sitter tree-sitter-<lang>. "
+            "Other languages require: pip install \"code-assembler-pro[compress-all]\". "
             "Works with both direct paths and --config."
         )
     )

@@ -26,6 +26,8 @@ from .constants import LANGUAGE_MAP, EMOJI
 # ---------------------------------------------------------------------------
 # Mapping: language name → tree-sitter PyPI package / importable module name
 # These are the *individual* packages (tree-sitter ≥ 0.21 API).
+# A missing one is named with `pip install`: it must exist on PyPI. Anyone may
+# take a name that is free there, and publish anything under it.
 # ---------------------------------------------------------------------------
 TREESITTER_MODULE_MAP: Dict[str, str] = {
     "python":       "tree_sitter_python",
@@ -45,7 +47,6 @@ TREESITTER_MODULE_MAP: Dict[str, str] = {
     "swift":        "tree_sitter_swift",
     "kotlin":       "tree_sitter_kotlin",
     "scala":        "tree_sitter_scala",
-    "r":            "tree_sitter_r",
 }
 
 # ---------------------------------------------------------------------------
