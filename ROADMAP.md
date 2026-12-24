@@ -25,12 +25,12 @@ else is in [Non-goals](#-non-goals).
 
 ## 1. 🧭 Next, 4.9.0: code maps, and a zip to carry them
 
-**Maps that can be trusted.** `--compress` already makes most of a map, with
-gaps: it loses some signatures, keeps some bodies, and leaves TypeScript, PHP and
-several other languages whole. A map with a missing signature is worse than no
-map: the agent concludes that the function doesn't exist. 4.9.0 fixes this for
-every language announced, and checks it in CI: on real code for Python, on a test
-file for each other language.
+**Maps that can be trusted** (done on `main`, not released yet). In 4.8.0,
+`--compress` loses some signatures and whole C++ classes, keeps some bodies, and
+leaves TypeScript, PHP and several other languages whole. A map with a missing
+signature is worse than no map: the agent concludes that the function doesn't
+exist. 4.9.0 fixes this for every language announced, and checks it in CI: on
+real code for Python, on test files for each other language.
 
 **`--zip`.** An LLM with a sandbox can open an archive. It then gets:
 
@@ -191,10 +191,6 @@ Small enough for any release:
   Run from elsewhere, a snapshot has paths like `../../Users/me/project/a.py`.
   `--rebuild` and `--since` cope with them, but the snapshot changes with the
   directory it was made from.
-- **`--compress` doesn't handle every language announced** (1): TypeScript, TSX,
-  PHP, C#, Ruby, Lua, Swift, Kotlin and Scala files are left whole, and JavaScript
-  arrow functions keep their body. In Python, a function written on one line loses
-  its signature, and a function defined under `if` or `try` keeps its body.
 - **The output file is assembled into the next snapshot** when it lies in the
   assembled directory and its extension is asked for. Until 4.9: `--exclude
   codebase.md`.

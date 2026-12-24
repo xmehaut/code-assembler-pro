@@ -323,7 +323,14 @@ python .github/scripts/check_maps.py ../project   # any other code
 ```
 
 A new language needs a sample in `tests/data/maps/`, with every sort of
-function it has.
+function it has. The map of a sample named `partial*` must be said to be partial,
+and no other. Some tests of `tests/test_maps.py` only exist where the parsers are
+installed.
+
+**Nothing declared outside a function may disappear from a map.** The parser of C
+and C++ reads `class EXPORT Name {`, or a namespace in a `.h` read as C, as a
+function: replacing its "body" erases a whole class. Hence `_hide_macros`, the
+second reading of a `.h` as C++, and `_has_parameters`.
 
 **`_detect_language` (formatters.py): extension first, filename as
 fallback.** Language detection for syntax highlighting first tries the

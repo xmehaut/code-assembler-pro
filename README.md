@@ -14,7 +14,7 @@ rebuilds the files from the document the LLM gives back. A file nobody modified 
 
 - **Your LLM can't see your files:** a web chat, an API call, a model without tools.
 - **You want it to read the whole:** a review, a question across files, a handover to a colleague.
-- **You want to show a library without its details:** `--compress` keeps the signatures and docstrings.
+- **You want to show a library without its details:** `--compress` leaves the bodies of the functions out.
 - **A program needs a repository as text:** a nightly job, a knowledge base.
 
 **When you don't need it:** an agent that already works in your repository, such as Claude Code or Cursor, lists,
@@ -26,8 +26,8 @@ searches and reads the files by itself. Code maps made for agents are planned fo
 - **Assemble:** every file with its path, a table of contents, the size in tokens, and the files it could not read.
 - **Rebuild (`--rebuild`):** the files modified or added by the LLM, and the others intact. It says what is missing.
 - **Send only what changed (`--since`)** since a previous document.
-- **Compress (`--compress`):** signatures and docstrings only. Python needs nothing more to install. Other languages
-  need an extra, and some are not reduced yet: see the table below.
+- **Compress (`--compress`):** everything but the bodies of the functions. Python needs nothing more to install. Other
+  languages need an extra: see *Compression Mode* below.
 - **Several projects at once (`modules`):** one document each, and each one knows about the others.
 - **Copy to the clipboard (`--clip`)**, on Windows, macOS and Linux.
 
@@ -56,7 +56,7 @@ Python files are **always supported** via stdlib `ast` — no extra install need
 For other languages, install the corresponding extra:
 
 ```bash
-# JavaScript (TypeScript: not working yet, planned for 4.9)
+# JavaScript and TypeScript
 pip install "code-assembler-pro[compress-web]"
 
 # Rust + Go + C + C++
@@ -66,7 +66,7 @@ pip install "code-assembler-pro[compress-systems]"
 pip install "code-assembler-pro[compress-js]"
 pip install "code-assembler-pro[compress-rust]"
 
-# Everything. Reduced today: JavaScript, Rust, Go, Java, C and C++
+# Everything
 pip install "code-assembler-pro[compress-all]"
 ```
 
@@ -138,7 +138,7 @@ Generate a lightweight snapshot of a third-party package — full structure, min
 # Your own code — full detail
 code-assembler src/ --ext py --output my_package.md
 
-# A dependency — signatures + docstrings only
+# A dependency — without the bodies of the functions
 code-assembler .venv/lib/some_dep/ --ext py --compress --output dep_skeleton.md
 ```
 
@@ -181,8 +181,8 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |
-| `--compress` / `-z` | Compress to signatures + docstrings only |
-| `--compress-level` | `signatures` (default). `docstrings_only` is reserved, same result as `signatures` for now |
+| `--compress` / `-z` | Leave the bodies of the functions out |
+| `--compress-level` | `signatures` (default), or `summaries`: only the first line of the docstrings (Python) |
 | `--interactive` / `-i` | Launch the interactive wizard |
 | `--description` | Free-text description embedded in the frontmatter |
 | `--config` / `-c` | Load a JSON configuration file |
@@ -211,8 +211,9 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 
 ## 🗜️ Compression Mode — How It Works
 
-`--compress` reduces each file to its structural skeleton. The goal is to give an LLM
-full context about a codebase's shape and API surface without the implementation noise.
+`--compress` reduces each file to a map: everything but the bodies of the functions. Signatures, docstrings, imports,
+constants and the code at the level of the module stay. The goal is to give an LLM full context about a codebase's shape
+and API surface without the implementation noise.
 
 ```python
 # Original (full file) — ~70 tokens
@@ -229,20 +230,40 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
     ...
 ```
 
+- **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte.
+  In the other languages, a body becomes `{ /* ... */ }`, even if it is a mere expression (`x => x * 2`), wherever that
+  is valid code.
+- **`--compress-level summaries`** keeps only the first line of each docstring, in Python: the map of a
+  well-documented project is about a third shorter.
+- **A file that is left whole is named**, with the reason, on stderr and under *Stats*: a missing parser, a language
+  that isn't supported, or a syntax error in Python. For the other languages, a map is made even if the parser doesn't
+  understand everything, and the file is named too. Documents and data (Markdown, JSON, YAML, CSS…) have no functions:
+  they stay whole, and nothing is said.
+
 **Language support:**
 
 | Language | Requirement |
 |----------|-------------|
 | Python | ✅ Always available (stdlib `ast`) |
-| JavaScript / JSX, except arrow functions | `pip install "code-assembler-pro[compress-js]"` |
+| JavaScript / JSX | `pip install "code-assembler-pro[compress-js]"` |
+| TypeScript / TSX | `pip install "code-assembler-pro[compress-ts]"` |
 | Rust | `pip install "code-assembler-pro[compress-rust]"` |
 | Go | `pip install "code-assembler-pro[compress-go]"` |
 | Java | `pip install "code-assembler-pro[compress-java]"` |
 | C | `pip install "code-assembler-pro[compress-c]"` |
 | C++ | `pip install "code-assembler-pro[compress-cpp]"` |
-| TypeScript / TSX, C#, PHP, Ruby, Lua, Swift, Kotlin, Scala | Not working yet, planned for 4.9: files are left whole |
+| C# | `pip install "code-assembler-pro[compress-cs]"` |
+| PHP | `pip install "code-assembler-pro[compress-php]"` |
+| Ruby | `pip install "code-assembler-pro[compress-rb]"` |
+| Lua, Swift, Kotlin, Scala | `pip install "code-assembler-pro[compress-all]"` |
 
-Known gaps, fixed in 4.9: a Python function written on one line loses its signature, and a function defined under `if` or `try` keeps its body.
+**Limits:**
+
+- **C and C++ files are often said to be partial**, because of macros and of the usual `extern "C"` guard. Their maps
+  keep what is declared, and may keep some bodies.
+- A `.h` file is read as C, or as C++ if that works better: for a project of C++, install both parsers.
+- The body of a Python `lambda` stays in the map.
+- The functions defined in a function are not in it.
 
 Missing parsers are reported at startup with the exact install command — other files are passed through unchanged.
 
@@ -351,7 +372,7 @@ Only `paths` and `extensions` are required — every other key falls back to the
 | `truncation_limit_lines` | `500` | |
 | `show_progress` | `true` | |
 | `compress` | `false` | |
-| `compress_level` | `"signatures"` | `"docstrings_only"` is reserved, same result as `"signatures"` for now |
+| `compress_level` | `"signatures"` | Or `"summaries"`: only the first line of the docstrings (Python) |
 
 Run it with:
 ```bash
