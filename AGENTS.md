@@ -30,8 +30,8 @@ a large document:
 ---
 type: source-bundle
 generator: code-assembler-pro
-generator_version: "4.7.0"
-rebuild: "pip install code-assembler-pro && code-assembler --rebuild <this-file> --output-dir <dir>"
+generator_version: "4.8.0"
+rebuild: 'pip install "code-assembler-pro>=4.8" && code-assembler --rebuild <this-file> --output-dir <dir>'
 ...
 ---
 ```
@@ -42,6 +42,15 @@ to confirm what you're looking at or how to act on it. A hidden
 `<!-- CODE_ASSEMBLER_METADATA ... -->` JSON block at the true end of the
 file is what `--rebuild` actually parses; the frontmatter is there so you
 don't have to go looking for it.
+
+**4.8.0 is on GitHub only.** Until 4.9.0 is on PyPI, `pip` finds no version for
+the `rebuild:` command, and `pip install code-assembler-pro` gives 4.7.1, which
+refuses the snapshots of 4.8. Install it this way, then run the second half of
+the command:
+
+```bash
+pip install "git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"
+```
 
 Before relying on the content, read the `## Stats` section: it names the
 files that were left out, the paths that were asked for and not found, and
@@ -70,6 +79,26 @@ If you give back an edited snapshot, keep its structure, so that
 heading and its closing fence, and the metadata block at the end. The fence
 around a file must stay longer than any fence in it. If you add a code
 block to a file surrounded by three backticks, use four around the file.
+
+- **To add a file**, add a block like the others: a heading holding only its
+  path in backticks, written like the other paths, then a blank line and its
+  code in a fence. Give it a path that no other block has. With anything else
+  in the heading, such as `(new file)`, the file is not written.
+- **To rename a file**, change the path in its heading.
+- **To delete a file**, remove its heading and its block. Don't show it again
+  out of the snapshot: it would be written.
+
+**Copy the metadata block unchanged in the three cases**, without updating its
+list of files. It tells `--rebuild` which files to expect, and holds its own
+hash (`check`): if the block was changed, `--rebuild` can't name a file that is
+missing, so it says so and exits with code 1. Otherwise, `--rebuild` writes the
+new files and says so. It reports a renamed or deleted file as missing, with
+exit code 1: that is expected, so say in your answer which files you renamed
+or deleted.
+
+Any other code block that you add out of the files, such as a command to run,
+is reported too, with exit code 1. So leave these out of your answer, or give
+them apart from the snapshot.
 
 ## Describing what a file contains
 
@@ -156,7 +185,7 @@ If you're touching the public API surface (`assemble_codebase`,
 revision of this file asserted a specific "v5.x: expose this as a Claude
 Skill / MCP tool" plan here; that framing turned out to be premature (the
 trigger for an agent to invoke this proactively is weak — see the design
-discussion referenced in `ROADMAP.md`) and has since been narrowed
+discussion in `ROADMAP.md`, section 3) and has since been narrowed
 considerably. `ROADMAP.md` is the current source of truth on this, not this
 file — don't let the two drift again by restating a roadmap decision here.
 
@@ -182,13 +211,15 @@ template outside of `package-data`, an undeclared dependency) is checked by
 
 **CLI + `--config`: overrides must be forwarded explicitly — except for a
 `modules` config, where they're rejected outright.**
-The `--config file.json` + additional CLI flags pattern (`--compress`,
-`--since`, `--description`) is fragile by design: a CLI flag does NOT
-automatically apply on top of the JSON. Any new option must be explicitly
-passed through to `assemble_from_config`, with the CLI value taking
-precedence over the JSON value. This is already the case for `--compress`,
-`--since`, and `--description`; if you add a CLI option, verify that this
-forwarding exists for it too.
+With `--config`, an option of the command line applies on top of the JSON
+only if it is forwarded to `assemble_from_config`. `-x` was not: `--config
+c.json -x secret` excluded nothing, without a word. So `_CONFIG_KEYS`
+(cli.py) maps every option that has a key in a config, and
+`test_every_option_is_forwarded_or_refused` fails for a new option that is
+neither there nor in its short list of unrelated ones. Only what is really
+typed counts (`typed_options`): a default value of the parser must not
+replace the one of the config. The value typed wins, except for `-x`, which
+adds its patterns: replacing them would let out what the config excludes.
 The one deliberate exception: if the config contains a `"modules"` key,
 `assemble_from_config` raises instead of forwarding *any* CLI override —
 there's no single module a flag like `--compress` should apply to, and
@@ -226,6 +257,34 @@ tool's own markers in prose):
   written and read in snapshot.py only: a fence longer than any in the
   content, a reading in order, and the hashes to decide. Snapshots made by
   4.7 have neither, and still go through the regexes of rebuilder.py.
+- A block with an unknown path is a file added by an LLM, unless it is an
+  example in a README shown for context, which is not fenced. Nothing in the
+  document tells one from the other, so the assembly reads its own document
+  and records these examples (`quoted`, in the metadata). Same thing for all
+  the code blocks that are in no file (`blocks`: a short digest of each, and
+  of the line before it), and for the headings that name a file but have no
+  block. One that isn't recorded was added by an LLM: it is reported, never
+  ignored.
+- A document added or modified by an LLM may hold the original content of a
+  file, under its exact heading. The hash would decide for the wrong block, so
+  `_are_examples` looks for these once the originals are found. Not before: a
+  README that leaves a fence open looks the same until then, and an unmodified
+  snapshot must never report anything. Try random ones after any change here.
+- To put the whole snapshot in a code block, an LLM may write an invisible
+  character (U+200B…) before the fences inside. `snapshot.py` calls them
+  hidden: only a hidden fence closes a block opened by one, so an ordinary
+  block is read as if they didn't exist. `tests/data/` holds real answers:
+  add the next one that goes wrong.
+- An older version may misread a snapshot and write a damaged file, without a
+  word. The line before the metadata block (`GUARD`) makes those up to 4.7.1
+  refuse it. A version can't read what comes after it: if you change the
+  format, raise `REBUILD_VERSION`, and make sure that the versions in between
+  refuse the new snapshots.
+- LLMs update the metadata block when they change files, and may drop a key
+  from it. `check`, the hash of the rest of the block, tells. A snapshot is
+  read as one of 4.7 only if it has neither `check`, nor `formats`, nor the
+  `GUARD` line. That line also asks the LLM to copy the block unchanged: its
+  text was tried with real models, so try again if you change it.
 - The truncation-warning check used to do a bare `"[TRUNCATED]" in content`
   substring search. `core.py`, `rebuilder.py`, and the test suite all
   legitimately contain that string without ever being truncated. Now
@@ -291,8 +350,11 @@ with what is above them.** `_excluded_by` (core.py) is the only place that
 decides, for the assembly, `--since` and the READMEs. A pattern without `/`
 is compared with the name of each file or directory met in the walk: a
 project in `/home/me/build/` used to give an empty snapshot. A pattern with
-`/` is compared with the whole path, so don't make the path relative first:
-an absolute pattern would let through what it excludes.
+`/` is compared with the whole path, component by component
+(`excluding_patterns`, utils.py), so don't make the path relative first: an
+absolute pattern would let through what it excludes. A pattern given by the
+user that excluded nothing is reported (`unused_patterns`): a mistake in one
+sends to an LLM what was meant to stay private.
 
 **No empty snapshot.** `assemble()` raises if there is no file to assemble,
 and says why (`_why_nothing`). An empty delta is a result.

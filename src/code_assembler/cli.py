@@ -16,12 +16,13 @@ New in v4.5.2:
     - --compress / -z: Reduce files to signatures + docstrings only.
     - --compress-level: Control compression depth.
     - CLI flags (--compress, --since) now work when combined with --config.
+      Since v4.8.0, all of them do.
 """
 
 import argparse
 import json
 import sys
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from .constants import (
     __version__,
@@ -30,6 +31,22 @@ from .constants import (
     EMOJI
 )
 from .core import assemble_codebase, assemble_from_config
+
+
+# Options that change what a config says: {name in the parser: key of the config}
+_CONFIG_KEYS = {
+    "paths": "paths",
+    "extensions": "extensions",
+    "output": "output",
+    "exclude_patterns": "exclude_patterns",
+    "recursive": "recursive",
+    "include_readmes": "include_readmes",
+    "use_default_excludes": "use_default_excludes",
+    "max_size": "max_file_size_mb",
+    "compress": "compress",
+    "compress_level": "compress_level",
+    "description": "description",
+}
 
 
 def _show_excludes() -> None:
@@ -45,6 +62,25 @@ def _show_excludes() -> None:
 
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
+    return build_parser().parse_args()
+
+
+def typed_options() -> Dict[str, Any]:
+    """
+    The options that are really on the command line, without the default values
+    of the others: with `--config`, a default value must not replace the one of
+    the config.
+    """
+    parser = build_parser()
+    not_typed = object()
+    options = argparse.Namespace(**{action.dest: not_typed for action in parser._actions})
+    parser.parse_args(namespace=options)
+    # `paths` is an empty list when there is none
+    return {name: value for name, value in vars(options).items()
+            if value is not not_typed and value != []}
+
+
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Consolidate a codebase into a single Markdown file for LLM analysis or rebuild it."
     )
@@ -67,7 +103,7 @@ def parse_args() -> argparse.Namespace:
         description=(
             "Reduce source files to their structural skeleton "
             "(signatures + docstrings). Python is always supported via stdlib ast. "
-            "Other languages require: pip install tree-sitter tree-sitter-<lang>. "
+            "Other languages require: pip install \"code-assembler-pro[compress-all]\". "
             "Works with both direct paths and --config."
         )
     )
@@ -106,7 +142,7 @@ def parse_args() -> argparse.Namespace:
                          help="Optional free-text description embedded in the frontmatter")
 
     parser.set_defaults(recursive=True, include_readmes=True, use_default_excludes=True)
-    return parser.parse_args()
+    return parser
 
 
 def _save_config(args: argparse.Namespace, extensions: List[str]) -> None:
@@ -150,8 +186,14 @@ def main() -> None:
             count, errors = rebuilder.rebuild()
             if errors:
                 print(f"\n{EMOJI['warning']} Rebuild completed with {len(errors)} warning(s):")
+                encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
                 for err in errors:
-                    print(f"   - {err}")
+                    # It may quote an LLM: a Windows console can't print every emoji
+                    print("   - " + err.encode(encoding, "backslashreplace").decode(encoding))
+            if rebuilder.new:
+                print()
+                for path in rebuilder.new:
+                    print(f"New file, not in the original snapshot: {path}")
             if rebuilder.differing:
                 shown = rebuilder.differing[:20]
                 print(f"\n{len(rebuilder.differing)} file(s) differ from the ones assembled "
@@ -165,22 +207,27 @@ def main() -> None:
             if rebuilder.missing:
                 print(f"{EMOJI['error']} {rebuilder.missing} file(s) of the snapshot are missing: "
                       "see the messages above.")
-            if rebuilder.missing != 0:
+            if rebuilder.unused:
+                print(f"{EMOJI['error']} {len(rebuilder.unused)} code block(s) or heading(s) not used: "
+                      "see the messages above.")
+            if rebuilder.outside:
+                print(f"{EMOJI['error']} {len(rebuilder.outside)} file(s) found outside the snapshot: "
+                      "see the messages above.")
+            if rebuilder.altered:
+                print(f"{EMOJI['error']} The metadata block was changed: see the messages above.")
+            if rebuilder.missing != 0 or rebuilder.unused or rebuilder.outside or rebuilder.altered:
                 sys.exit(1)
             return
 
         if args.config:
-            # FIX: CLI flags now propagate as overrides into the JSON config path.
-            # Previously --compress (and --since) were silently ignored when
-            # --config was also passed, because assemble_from_config was called
-            # without them.  Now we pass them explicitly; assemble_from_config
-            # merges them on top of the JSON values so CLI always wins.
-            cli_overrides = {}
-            if args.compress:
-                cli_overrides["compress"] = True
-                cli_overrides["compress_level"] = args.compress_level
-            if args.description:
-                cli_overrides["description"] = args.description
+            if args.save_config:
+                print(f"{EMOJI['error']} --save-config can't be used with --config: "
+                      "edit the config file instead.")
+                sys.exit(1)
+            # An option that would not be forwarded here would be ignored without
+            # a word: `-x secret` would exclude nothing. A test checks them all.
+            cli_overrides = {_CONFIG_KEYS[name]: value for name, value in typed_options().items()
+                             if name in _CONFIG_KEYS}
 
             result = assemble_from_config(
                 args.config,
@@ -201,6 +248,8 @@ def main() -> None:
                     print(f"  {EMOJI['error']} {name}: {err}")
                 total = len(succeeded) + len(failed)
                 print(f"\n{EMOJI['rocket']} {len(succeeded)}/{total} module(s) assembled")
+                if failed:
+                    sys.exit(1)
                 return
 
             content = result

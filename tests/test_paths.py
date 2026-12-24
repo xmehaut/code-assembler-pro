@@ -24,7 +24,7 @@ from code_assembler.paths import (
     file_key, path_on_drive, reason_to_refuse, without_common_climb,
 )
 from code_assembler.rebuilder import CodebaseRebuilder
-from code_assembler.snapshot import find_metadata
+from code_assembler.snapshot import find_metadata, metadata_check
 
 
 class TestFileKey(unittest.TestCase):
@@ -387,6 +387,89 @@ class TestExclusions(ProjectTestCase):
             with self.subTest(path=path, pattern=pattern):
                 self.assertEqual(self.keys(path, exclude=[pattern]), kept)
 
+    def test_wildcards_in_a_pattern_with_a_slash(self):
+        """
+        `src/*/keys.py`, usual in a .gitignore, excluded nothing: wildcards
+        were only read in a pattern without "/". The file was in the snapshot,
+        and nothing said so (AUD-021).
+        """
+        self.write("p/src/secret/keys.py", "p/src/[...slug]/page.py")
+        os.chdir(self.w / "p")
+        a, b, keys, page = "src/a.py", "src/d/b.py", "src/secret/keys.py", "src/[...slug]/page.py"
+        self.assertEqual(self.keys("src"), sorted([a, b, keys, page]))
+        for pattern, excluded in {
+            "src/*/keys.py": [keys], "src/secret/*": [keys], "**/secret/*": [keys], "*/keys.py": [keys],
+            "./src/secret": [keys], "SRC/Secret": [keys], "src/**/keys.py": [keys],
+            "src/**/secret/**/keys.py": [keys], "**/keys.py": [keys], "src/se?ret": [keys],
+            "src\\secret\\*": [keys], "src/*/*.py": [b, keys, page], "src/[...slug]/*": [page],
+            # one component for `*`, and one character at least for `?`
+            "src/*.py": [a], "src/*/secret/keys.py": [], "src/secret?/keys.py": [], "secret/*/keys.py": [],
+        }.items():
+            for path in ("src", self.w / "p" / "src"):
+                with self.subTest(pattern=pattern, path=path):
+                    self.assertEqual(self.keys(path, exclude=[pattern]),
+                                     sorted({a, b, keys, page} - set(excluded)))
+                    self.assertEqual("excluded nothing" in self.messages, not excluded)
+
+    def test_an_absolute_pattern_applies_however_the_path_is_given(self):
+        """`code-assembler src -x "$PWD/src/secret"` excluded nothing (AUD-021)."""
+        self.write("p/src/secret/keys.py")
+        make_directory_link(self.tmp / "link", self.w)
+        for project in (self.w / "p", self.tmp / "link" / "p"):  # $PWD may go through a link
+            for pattern in ("src/secret", "src/*/keys.py", "**/secret"):
+                for run_from, path in (
+                    ("p", "src"), ("p", "./src"), ("p", "."), ("p", self.w / "p" / "src"),
+                    ("p", self.tmp / "link" / "p" / "src"),
+                ):
+                    with self.subTest(project=project, pattern=pattern, path=path):
+                        os.chdir(self.w / run_from)
+                        self.assertEqual(
+                            self.keys(path, exclude=[project / pattern]), ["src/a.py", "src/d/b.py"])
+                        self.assertEqual(self.messages, "")
+
+    def test_an_absolute_pattern_does_not_change_what_the_others_match(self):
+        os.chdir(self.w / "p" / "src")
+        self.assertEqual(self.keys(".", exclude=["src/*", self.w / "elsewhere"]), ["a.py", "d/b.py"])
+        self.assertEqual(self.messages.count("excluded nothing"), 2)
+
+    def test_a_pattern_that_excludes_nothing_is_reported(self):
+        self.write("p/src/secret/keys.py", "p/build/a.py", "p/notes.txt")
+        os.chdir(self.w / "p")
+        for patterns, reported in (
+            (["src/secrte"], ["src/secrte"]),
+            (["secrte", "src/secret"], ["secrte"]),
+            (["/src/secret"], ["/src/secret"]),
+            (["*.txt"], []),  # not a file to assemble, but it is there
+            (["secret", "src/secret", "src/secret/*", "**/keys.py"], ["**/keys.py"]),
+            (["src/gone", "./src/gone"], ["./src/gone"]),
+            # useless: excluded by default
+            (["build/*", "**/build/**", "node_modules/", "*.pyc", "venv"], []),
+        ):
+            with self.subTest(patterns=patterns):
+                self.keys(".", exclude=patterns)
+                self.assertEqual(
+                    [line.split('"')[1] for line in self.messages.splitlines()], reported)
+
+    def test_a_file_given_by_its_path_leaves_a_pattern_unused(self):
+        os.chdir(self.w / "p")
+        self.assertEqual(self.keys("src/a.py", exclude=["src/a.py"]), ["src/a.py"])
+        self.assertIn('the exclusion pattern "src/a.py" excluded nothing', self.messages)
+
+    def test_a_pattern_common_to_modules_is_reported_if_no_module_needs_it(self):
+        self.write("one/secret/a.py", "one/b.py", "two/a.py", "three/a.py")
+        os.chdir(self.w)
+        with redirect_stderr(StringIO()) as messages:
+            result = assemble_modules({
+                "extensions": [".py"], "output": str(self.w / "out" / "m.md"), "show_progress": False,
+                "exclude_patterns": ["secret", "secrte"],
+                "modules": {"one": {"paths": ["one"]}, "two": {"paths": ["two"]},
+                            "three": {"paths": ["three"], "exclude_patterns": ["own"]},
+                            "gone": {"paths": ["gone"]}}})
+        self.assertEqual(list(result["succeeded"]), ["one", "two", "three"])
+        self.assertEqual(messages.getvalue().split("[!]")[1:], [
+            ' module "three": the exclusion pattern "own" excluded nothing.\n  ',
+            ' the exclusion pattern "secrte" excluded nothing.\n'])
+
     def test_the_current_directory_is_not_a_hidden_one(self):
         """`.` was excluded by the pattern `.*`, and the snapshot was empty."""
         self.write("p/.hidden/a.py")
@@ -416,6 +499,7 @@ class TestRefusedPaths(unittest.TestCase):
         metadata = {"files": {path: "" for path in paths}}
         if formats:
             metadata.update(hashes={path: "" for path in paths}, formats={})
+            metadata["check"] = metadata_check(metadata)
         snapshot = self.tmp / "snapshot.md"
         snapshot.write_text(
             f"{blocks}\n<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->", encoding="utf-8")
@@ -440,8 +524,27 @@ class TestRefusedPaths(unittest.TestCase):
                     self.assertEqual(self.rebuilder.missing, 1)
                     self.assertTrue(any("Security skip" in m and path in m for m in messages), messages)
 
+    def test_nothing_is_written_in_a_git_directory(self):
+        """A `.git/config` can make Git run a command (AUD-023)."""
+        for path in (
+            ".git/config", "sub/.git/hooks/pre-commit", ".GIT/config", ".git./config", ".git /config",
+            ".git. ./config", "git~1/config", "GIT~1/config", "sub\\.git\\config", ".git",
+        ):
+            for formats in (True, False):
+                with self.subTest(path=path, formats=formats):
+                    messages = self.rebuild("ok.py", path, formats=formats)
+                    self.assertEqual([p.name for p in self.output.rglob("*")], ["ok.py"])
+                    self.assertEqual(self.rebuilder.missing, 1)
+                    self.assertTrue(any("Security skip" in m and path in m for m in messages), messages)
+
+    def test_names_that_start_like_a_git_directory_are_accepted(self):
+        paths = [".gitignore", ".github/workflows/ci.yml", ".gitattributes", "a.git/x.py", "git/x.py", "git~10.py"]
+        self.assertEqual(self.rebuild(*paths), [])
+        self.assertEqual({p.relative_to(self.output).as_posix() for p in self.output.rglob("*") if p.is_file()},
+                         set(paths))
+
     def test_what_is_behind_the_common_climb_is_checked_too(self):
-        for path in ("../../C:/evil.py", "../..//evil.py", "../a/../../evil.py"):
+        for path in ("../../C:/evil.py", "../..//evil.py", "../a/../../evil.py", "../.git/evil.py"):
             with self.subTest(path=path):
                 self.assertIn("Security skip", self.rebuild(path)[0])
                 self.assertEqual(self.written(), [])

@@ -7,12 +7,15 @@ from a generated Markdown snapshot, using the embedded JSON metadata.
 
 import os
 import re
+from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .file_io import encode_source, has_lost_invalid_bytes, is_guess
 from .paths import reason_to_refuse, without_common_climb
-from .snapshot import FoundContent, SnapshotReader, find_metadata, frontmatter_int
+from .snapshot import (
+    FoundContent, SnapshotReader, UnusedBlock, find_metadata, frontmatter_int, has_guard,
+    metadata_check, text_after_metadata)
 from .utils import bytes_sha256
 
 # Matches only the exact, static last line core.py appends when it
@@ -41,9 +44,19 @@ class CodebaseRebuilder:
         # to their hash. Not an error: it is what an edit does. But if the
         # user didn't edit one of them, something went wrong.
         self.differing: List[str] = []
+        # Files written that are not in the metadata: added since the assembly
+        self.new: List[str] = []
         # Number of files of the snapshot that were not written, None if the
         # snapshot could not be read
         self.missing: Optional[int] = None
+        # Code blocks that are in no file, and were not there at the assembly:
+        # a file added with another heading than the one expected, maybe
+        self.unused: List[UnusedBlock] = []
+        # Files whose block is not in the snapshot any more, but before or after
+        # it: an LLM moved them there, or shows what it removed
+        self.outside: List[str] = []
+        # The metadata block is not the one that was written at the assembly
+        self.altered = False
         self._written: Dict[Tuple[int, int], str] = {}
 
     def _extract_metadata(self) -> bool:
@@ -62,21 +75,31 @@ class CodebaseRebuilder:
         if found is None:
             return False
         self._metadata_start, self.metadata = found
+        # 4.7 wrote none of these. An LLM may have taken one out: without
+        # `formats`, the snapshot would be read as if 4.7 had made it.
+        if ("check" in self.metadata or "formats" in self.metadata
+                or has_guard(self.md_content, self._metadata_start)):
+            self.altered = self.metadata.get("check") != metadata_check(self.metadata)
+            for key in ("formats", "hashes"):
+                if not isinstance(self.metadata.get(key), dict):
+                    self.metadata[key] = {}
         return True
 
-    def _read_contents(self) -> Dict[str, FoundContent]:
-        """The content of every file listed in the metadata."""
+    def _read_contents(self) -> Tuple[Dict[str, FoundContent], Dict[str, FoundContent]]:
+        """The content of every file listed in the metadata, then of those
+        added since."""
         paths = list(self.metadata["files"])
         formats = self.metadata.get("formats")
         hashes = self.metadata.get("hashes")
-        if not isinstance(formats, dict) or not isinstance(hashes, dict):
+        if formats is None:
             # Made by 4.7 or earlier: the fence around a file is always
-            # three backticks, and can't be told from those in its content
+            # three backticks, and can't be told from those in its content.
+            # Nor can a file added since be told from an example.
             contents = {}
             for path in paths:
                 text = self._extract_file_content(path)
                 contents[path] = FoundContent(text, "Content not found" if text is None else None)
-            return contents
+            return contents, {}
 
         def is_original(path: str, content: str) -> bool:
             try:
@@ -84,8 +107,15 @@ class CodebaseRebuilder:
             except Exception:  # invalid format or character: reported when writing
                 return False
 
-        document = self.md_content[:self._metadata_start]
-        return SnapshotReader(document, is_original).read(paths)
+        reader = SnapshotReader(
+            self.md_content[:self._metadata_start], is_original,
+            text_after_metadata(self.md_content, self._metadata_start))
+        quoted, copies, blocks = map(self.metadata.get, ("quoted", "copies", "blocks"))
+        contents = reader.read(paths, quoted if isinstance(quoted, list) else [],
+                               copies if isinstance(copies, dict) else {},
+                               blocks.split() if isinstance(blocks, str) else [])
+        self.unused = reader.unused
+        return contents, reader.new
 
     def _find_real_file_headers(self) -> List[Tuple[str, int, int]]:
         """
@@ -218,6 +248,18 @@ class CodebaseRebuilder:
                 "characters.")
         return warnings
 
+    @staticmethod
+    def _describe(block: UnusedBlock) -> str:
+        """Nothing is guessed: whether it is a file, and its path, is for the user to tell."""
+        if block.path is not None:
+            return (f"Line {block.line}: another block for {block.path}, not used. "
+                    "The snapshot already has one.")
+        title = block.title if len(block.title) <= 80 else block.title[:80] + "..."
+        what = ("no code block is recognized after this heading" if block.is_heading
+                else "a code block that is in no file, not used")
+        return (f"Line {block.line}: {what}: {title!r}. For a new file, the heading must be "
+                "exactly ### `path/to/file`, then the block, in a ``` fence.")
+
     def _reason_not_to_write(self, path: str) -> Optional[str]:
         """See `reason_to_refuse`. The system has the last word: a link in the
         output directory may lead out of it."""
@@ -253,25 +295,31 @@ class CodebaseRebuilder:
             Tuple[int, List[str]]: (number of files created, list of errors)
         """
         self.missing = None
+        self.unused = []
+        self.outside = []
+        self.altered = False
         if not self._extract_metadata():
             return 0, ["No valid metadata found in the Markdown file. Rebuild impossible."]
 
-        contents = self._read_contents()
+        contents, added = self._read_contents()
         # Absent from a 4.7 snapshot, which didn't record formats: its files
         # are written as 4.7 did, with the system's line endings.
         formats = self.metadata.get("formats")
         # A snapshot made by 4.7 or earlier may come from anywhere: its paths
         # are taken as they are.
-        targets = without_common_climb(contents) if formats is not None else {}
+        targets = without_common_climb(contents, added) if formats is not None else {}
         created_count = 0
         errors = []
         self.differing = []
+        self.new = []
         self._written = {}
 
         if not self.dry_run:
             self.output_dir.mkdir(parents=True, exist_ok=True)
 
-        for rel_path, found in contents.items():
+        # The files added come last, so that they never replace another one
+        for rel_path, found in chain(contents.items(), added.items()):
+            is_new = rel_path in added
             content = found.text
             if content is None:
                 errors.append(f"{found.problem} for: {rel_path}"
@@ -289,12 +337,28 @@ class CodebaseRebuilder:
                     errors.append(f"Security skip (invalid path): {rel_path}: {reason}.")
                     continue
 
+                file_format = (formats or {}).get(rel_path, {})
+                if is_new and target_path.exists() and (
+                        target_path.is_dir() or target_path.read_bytes() != content.encode("utf-8")):
+                    errors.append(
+                        f"Not written: {rel_path}. It is not in the original snapshot, and the "
+                        "output directory already has a file of this name.")
+                    continue
+
+                if found.outside is not None:
+                    self.outside.append(rel_path)
+                    errors.append(
+                        f"Warning: {rel_path}: the snapshot has no block for it any more. This one is on "
+                        f"line {found.outside}, outside the snapshot. Delete the file if it was removed "
+                        "on purpose.")
+
                 if self.dry_run:
                     print(f"[DRY-RUN] Would create: {target_path}")
                     created_count += 1
+                    if is_new:
+                        self.new.append(rel_path)
                     continue
 
-                file_format = (formats or {}).get(rel_path, {})
                 if formats is None:
                     self._write(
                         rel_path, target_path, content.replace("\n", os.linesep).encode("utf-8"))
@@ -306,7 +370,9 @@ class CodebaseRebuilder:
                         self._format_warnings(rel_path, content, file_format, found.intact))
                     if found.problem:
                         errors.append(f"Warning: {rel_path}: {found.problem}.")
-                    if not found.intact:
+                    if is_new:
+                        self.new.append(rel_path)
+                    elif not found.intact:
                         self.differing.append(rel_path)
 
                 # Check for truncation warning — anchored suffix match,
@@ -323,14 +389,23 @@ class CodebaseRebuilder:
             except Exception as e:
                 errors.append(f"Failed to write {rel_path}: {str(e)}")
 
+        for block in self.unused:
+            errors.append(self._describe(block))
+
         # A file missing from the metadata can't be named, but it can be missed
         announced = frontmatter_int(self.md_content, "files") or 0
-        if announced > len(contents):
+        expected = len(contents) + len(added)
+        if announced > expected:
             errors.append(
                 f"The snapshot says that it holds {announced} file(s), but its metadata lists "
-                f"only {len(contents)}"
+                f"only {len(contents)}" + (f", and {len(added)} new" if added else "")
                 # 4.7 also counted a file twice if two of the paths led to it
                 + (": some are missing." if formats is not None else
                    ": some are missing, or were assembled twice."))
-        self.missing = max(announced, len(contents)) - created_count
+        self.missing = max(announced, expected) - created_count
+        if self.altered:
+            errors.append(
+                "The metadata block at the end of the snapshot was changed since the assembly. "
+                "If files were removed from its list, they can't be named here: compare with the "
+                "original snapshot.")
         return created_count, errors

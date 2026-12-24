@@ -14,12 +14,16 @@ try:
 except Exception:
     # Fallback for dev mode without pip install. Must equal the version in
     # pyproject.toml: tests/test_robustness.py fails if the two differ.
-    __version__ = "4.7.1"
+    __version__ = "4.8.0"
 
 # Canonical source repository, used in the frontmatter block (source_repo,
 # agents_doc) so an agent reading a generated snapshot can locate the
 # rebuild instructions without depending on network access to resolve them.
 REPO_URL = "https://github.com/xmehaut/code-assembler-pro"
+
+# First version that can rebuild the snapshots made by this one. To be raised
+# with any change of their format that an older version would misread.
+REBUILD_VERSION = "4.8"
 
 # Language mapping for syntax highlighting
 LANGUAGE_MAP: Dict[str, str] = {

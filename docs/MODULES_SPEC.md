@@ -40,7 +40,8 @@ text. `assemble_modules()` takes the same config as a `dict` and returns the sam
 
 Every root key is each module's default, except `modules`, `paths`, `output` and `depends_on`. A key set in a module
 **replaces** the root value entirely. Nothing is merged, lists included: a module that needs the root's
-`exclude_patterns` plus its own must repeat them. One rule for every key.
+`exclude_patterns` plus its own must repeat them. One rule for every key. A pattern of the root that excludes nothing is
+only reported if no module needs it.
 
 `extensions` must be set at the root or in the module. A module without any is an error.
 
@@ -56,6 +57,9 @@ A module's own `output` is used as is. Otherwise the name is derived from the ro
 | `snapshots/codebase.md` | `api` | `snapshots/codebase_api.md` |
 
 A module name must not contain `/` or `\`, because it becomes part of a file name.
+
+Two modules that would write the same file are an error. The files are compared, not their names (`./same.md` is
+`same.md`), and case is ignored on every system.
 
 ## 5. `description`
 
@@ -105,7 +109,7 @@ Each file is therefore written twice. The body is not changed by phase 2.
 **Runtime failures** (missing path, permission error) concern one module. It is reported and the others are still
 assembled. In a batch, a path that does not exist is a failure, whereas `assemble_codebase()` alone only warns about it
 if another path exists. A module with no file to assemble fails too: nothing is written for it, and the file of a
-previous run is left as it is.
+previous run is left as it is. The command then exits with code 1, even if other modules were assembled.
 
 ```python
 {"succeeded": {"api": "codebase_api.md"}, "failed": {"ghost": "path(s) not found: ./ghost"}}
@@ -114,7 +118,8 @@ previous run is left as it is.
 ## 11. What a `modules` config refuses
 
 - `--since`: there is no single snapshot to compare N outputs with.
-- CLI overrides (`--compress`, `--description`): there is no single module to apply them to. Set the key in the JSON.
+- CLI overrides, that is, paths and any option that changes a key of the config (`--exclude`, `--ext`, `--output`,
+  `--compress`, `--description`…): there is no single module to apply them to. Set the key in the JSON.
 - `--clip`: there is no single text to copy.
 
 They are refused with a message, never guessed at. `--rebuild` works on each output file, as on any snapshot.
@@ -127,12 +132,10 @@ A run without `modules` and without `description` has the same frontmatter field
 
 Observed by running v4.7.1. Remove each line when it is settled.
 
-1. Two modules with the same `output`: both are reported as succeeded, and the second overwrites the first.
-2. Module names are not quoted in the frontmatter: `a: x` gives invalid YAML, `yes` is read as a boolean and `123` as
+1. Module names are not quoted in the frontmatter: `a: x` gives invalid YAML, `yes` is read as a boolean and `123` as
    a number.
-3. `output_file`, accepted at the root as an alias of `output`, is not converted inside a module: the file is
+2. `output_file`, accepted at the root as an alias of `output`, is not converted inside a module: the file is
    written, but the module is reported as failed.
-4. An unknown key is only reported when its module is assembled, as a runtime failure, although it is known from the
+3. An unknown key is only reported when its module is assembled, as a runtime failure, although it is known from the
    config.
-5. The command exits with code 0 even when modules failed.
-6. `--clip` is refused only after the files have been written.
+4. `--clip` is refused only after the files have been written.

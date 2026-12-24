@@ -14,9 +14,9 @@ from typing import List, Dict, Any, Optional
 from jinja2 import Environment, FileSystemLoader
 
 from .config import FileEntry, CodebaseStats, AssemblerConfig
-from .constants import LANGUAGE_MAP, EMOJI, __version__, REPO_URL
+from .constants import LANGUAGE_MAP, EMOJI, REBUILD_VERSION, REPO_URL, __version__
 from .paths import file_key
-from .snapshot import fence_for
+from .snapshot import GUARD, fence_for, metadata_check
 from .utils import slugify_path, format_file_size, format_number, file_sha256
 
 
@@ -252,6 +252,7 @@ class MarkdownFormatter:
             ]
         data = {
             "repo_url": REPO_URL,
+            "rebuild_version": REBUILD_VERSION,
             "now_iso": generated_at or datetime.now().isoformat(timespec="seconds"),
             "total_files": total_files,
             "estimated_tokens": estimated_tokens,
@@ -262,7 +263,9 @@ class MarkdownFormatter:
         }
         return self.render("components/frontmatter.md.j2", data)
 
-    def generate_metadata_block(self, entries: List[FileEntry]) -> str:
+    def generate_metadata_block(
+            self, entries: List[FileEntry], quoted: Optional[List[str]] = None,
+            copies: Optional[Dict[str, int]] = None, blocks: Optional[List[str]] = None) -> str:
         """
         Generate a hidden JSON metadata block at the end of the Markdown file.
 
@@ -281,6 +284,13 @@ class MarkdownFormatter:
         not UTF-8 with LF endings, but the key itself is always written:
         without it, `--rebuild` takes the snapshot for one made by 4.7,
         which didn't record formats.
+
+        `quoted`, `copies` and `blocks` are about the examples in the READMEs
+        shown for context, which are not fenced: see snapshot.SnapshotReader.read.
+        They are only there when needed.
+
+        `check` is the hash of all the rest: an LLM may take a file it forgot
+        out of the list, and nothing else would tell.
         """
         meta_files = {}
         meta_hashes = {}
@@ -302,7 +312,15 @@ class MarkdownFormatter:
             "hashes": meta_hashes,
             "formats": meta_formats,
         }
+        if quoted:
+            metadata["quoted"] = quoted
+        if copies:
+            metadata["copies"] = copies
+        if blocks:
+            metadata["blocks"] = " ".join(blocks)  # there may be hundreds of them
+        metadata["check"] = metadata_check(metadata)
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers
         # indent=2 makes it readable for debugging in raw text mode
-        return f"\n\n<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata, indent=2)}\n-->"
+        block = f"<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata, indent=2)}\n-->"
+        return f"\n\n{GUARD}\n{block}"

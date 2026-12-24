@@ -187,6 +187,9 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
         mock_rebuilder = MagicMock()
         mock_rebuilder.rebuild.return_value = (5, [])
         mock_rebuilder.missing = 0
+        mock_rebuilder.unused = []
+        mock_rebuilder.outside = []
+        mock_rebuilder.altered = False
 
         with patch("code_assembler.cli.parse_args", return_value=args):
             with patch("code_assembler.rebuilder.CodebaseRebuilder", return_value=mock_rebuilder):
@@ -651,16 +654,14 @@ class TestSinceSameMinute(unittest.TestCase):
 
     @staticmethod
     def _metadata(snapshot: Path) -> dict:
-        import re
-        content = snapshot.read_text(encoding="utf-8")
-        blocks = re.findall(r"<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->", content, re.DOTALL)
-        return json.loads(blocks[-1])
+        from code_assembler.snapshot import find_metadata
+        return find_metadata(snapshot.read_text(encoding="utf-8"))[1]
 
     def _make_4_7_snapshot(self, snapshot: Path, generated_at) -> None:
         """Rewrite a snapshot's metadata block as 4.7.1 wrote it: no
         `hashes`, minute dates under `files`, `generated_at` to the second
         (or absent, if `generated_at` is None)."""
-        import re
+        from code_assembler.snapshot import find_metadata
         content = snapshot.read_text(encoding="utf-8")
         meta = self._metadata(snapshot)
         meta.pop("hashes")
@@ -669,7 +670,7 @@ class TestSinceSameMinute(unittest.TestCase):
             meta.pop("generated_at")
         else:
             meta["generated_at"] = generated_at
-        head = content[:content.rindex("<!-- CODE_ASSEMBLER_METADATA")]
+        head = content[:find_metadata(content)[0]]
         snapshot.write_text(
             head + "<!-- CODE_ASSEMBLER_METADATA\n" + json.dumps(meta, indent=2) + "\n-->",
             encoding="utf-8",
@@ -1416,6 +1417,7 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
     # directory. Lower-case names in this code base are snapshots the tool
     # writes (codebase.md, delta.md), not documents.
     DOC_REFERENCE = r"(?<![\w.-])((?:[\w-]+/)*[A-Z][A-Z0-9_]*\.md)\b"
+    REPOSITORY = "https://github.com/xmehaut/code-assembler-pro/blob/main/"
 
     @staticmethod
     def _prose(source: str) -> str:
@@ -1450,7 +1452,7 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
 
         cited = {}
         for path, text in sources:
-            for ref in re.findall(self.DOC_REFERENCE, text):
+            for ref in re.findall(self.DOC_REFERENCE, text.replace(self.REPOSITORY, "")):
                 cited.setdefault(ref, []).append(str(path.relative_to(self.ROOT)))
         return cited
 
@@ -1466,6 +1468,16 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
         missing = {ref: sorted(set(where)) for ref, where in cited.items()
                    if not (self.ROOT / ref).is_file()}
         self.assertEqual(missing, {}, "cited but not in the repository")
+
+    def test_the_links_of_the_readme_work_on_pypi(self):
+        """PyPI shows README.md too, where a relative link leads nowhere."""
+        import re
+        text = re.sub(r"```.*?```|`[^`\n]*`", "", (self.ROOT / "README.md").read_text(encoding="utf-8"), flags=re.S)
+        links = re.findall(r"\]\(([^)\s]+)", text)
+        self.assertEqual([link for link in links if not link.startswith("https://")], [])
+        ours = [link.removeprefix(self.REPOSITORY) for link in links if link.startswith(self.REPOSITORY)]
+        self.assertIn("ROADMAP.md", ours)
+        self.assertEqual([path for path in ours if not (self.ROOT / path).is_file()], [])
 
     def test_modules_config_errors_explain_the_fix_without_citing_a_file(self):
         """

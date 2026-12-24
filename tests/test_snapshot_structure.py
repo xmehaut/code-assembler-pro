@@ -12,6 +12,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -26,7 +27,7 @@ from code_assembler.config import AssemblerConfig
 from code_assembler.core import CodebaseAssembler
 from code_assembler.delta import get_delta
 from code_assembler.rebuilder import CodebaseRebuilder
-from code_assembler.snapshot import fence_for, find_metadata
+from code_assembler.snapshot import GUARD, fence_for, find_metadata
 
 APP = "def main():\n    return 'the real one'\n"
 
@@ -140,7 +141,10 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
             "  ```py", "```\n```", "```bash\nls\n```", "````md\n```\nx\n```\n````",
             "### `p/src/app.py`", "### `p/src/app.py`\n\n```python\nEXAMPLE\n```",
             "## `p/guide.md`\n```\nEXAMPLE\n```", "### `p/src/util.py`\n\n```python",
+            "\u200b```", "\u200b```python\nHIDDEN\n\u200b```", "### `p/src/app.py`\n\n\u200b```python\nHIDDEN\n\u200b```",
+            "### `p/lib.py`", "~~~", "1. ls\n\n   ```sh\n   ls\n   ```", "```markdown", "**`x.py`**\n\n```python\nX\n```",
             "<!-- CODE_ASSEMBLER_METADATA -->",
+            GUARD,
             '<!-- CODE_ASSEMBLER_METADATA\n{"files": {"p/src/app.py": "x"}}\n-->',
         ]
         names = ["guide.md", "notes.md", "README.md", "pkg/README.md", "pkg/mod.py",
@@ -156,9 +160,12 @@ class TestUnmodifiedDocuments(SnapshotTestCase):
             extensions = draw.choice([(".py", ".md"), (".py",)])
             expected = {name: text for name, text in files.items() if name.endswith(extensions)}
             with self.subTest(document=i):
-                rebuilt, messages, _ = self._rebuild(self._assemble(files, extensions=extensions))
-                self.assertEqual(rebuilt, expected)
-                self.assertEqual(messages, [])
+                snapshot = self._assemble(files, extensions=extensions)
+                # As it is, then as the answer of an LLM
+                for before, after in (("", ""), ("Here it is:\n\n````markdown\n", "\n````\n\nDone.\n")):
+                    rebuilt, messages, _ = self._rebuild(before + snapshot + after)
+                    self.assertEqual(rebuilt, expected)
+                    self.assertEqual(messages, [])
 
     def test_a_language_name_with_a_dash_is_a_fence_too(self):
         """```objective-c was not recognized: .m files were never rebuilt."""
@@ -171,6 +178,7 @@ class TestFence(unittest.TestCase):
         for content, length in [
             ("x = 1\n", 3), ("", 3), ("inline ``` only\n", 3), ("``\n", 3),
             ("```\nx\n```\n", 4), ("text\n  ````py\n", 5), ("\t```\n", 4), ("``````", 7),
+            ("\u200b```\nx\n\u200b```\n", 4),
         ]:
             with self.subTest(content=content):
                 self.assertEqual(fence_for(content), "`" * length)
@@ -203,6 +211,41 @@ class TestEditedSnapshots(SnapshotTestCase):
                     self._edit(snapshot, "'the real one'", "'edited'"))
                 self.assertEqual(rebuilt["src/app.py"], APP.replace("'the real one'", "'edited'"))
                 self.assertEqual((messages, differing), ([], ["p/src/app.py"]))
+
+    def test_an_edit_is_not_lost_when_the_original_content_is_quoted_elsewhere(self):
+        """
+        An LLM fills an empty `__init__.py`, and a guide shows an empty one.
+        The hash of the original was found in the guide, so the original was
+        written instead of the edit, without a word. 4.7.1 kept the edit.
+        """
+        quote = "### `p/src/__init__.py`\n\n```python\n```\n\nEnd.\n"
+        for quoting, title, extensions in (
+            ("zguide.md", "# Doc\n\n", [".py", ".md"]),
+            ("guide.md", "# Doc\n\n", [".py", ".md"]),
+            ("README.md", "# Doc\n\n", [".py"]),
+            ("README.md", "# Doc\n\n", [".py", ".md"]),
+            ("README.md", "# Doc\n\n---\n\n", [".py"]),  # out of the README, it seems
+        ):
+            with self.subTest(quoting=quoting, title=title, extensions=extensions):
+                files = {quoting: title + quote, "src/__init__.py": "", "src/app.py": APP}
+                snapshot = self._assemble(files, extensions=extensions)
+                self.assertEqual(self._rebuild(snapshot)[1:], ([], []))
+
+                start = snapshot.rindex("#### `p/src/__init__.py`\n\n```python\n")
+                start = snapshot.index("```python\n", start) + len("```python\n")
+                rebuilt, messages, differing = self._rebuild(
+                    snapshot[:start] + "from .app import main\n" + snapshot[start:])
+                self.assertEqual(rebuilt["src/__init__.py"], "from .app import main\n")
+                self.assertEqual((messages, differing), ([], ["p/src/__init__.py"]))
+
+    def test_a_file_quoted_word_for_word_survives_an_edit_of_the_readme(self):
+        readme = f"# App\n\n---\n\n### `p/src/app.py`\n\n```python\n{APP}\n```\n\nEnd.\n"
+        files = {"README.md": readme, "src/app.py": APP}
+        snapshot = self._assemble(files, extensions=[".py"])
+        for edited in (snapshot, snapshot.replace(readme, "# App\n", 1),
+                       snapshot.replace("End.", "The end.", 1)):
+            rebuilt, messages, differing = self._rebuild(edited)
+            self.assertEqual((rebuilt, messages, differing), ({"src/app.py": APP}, [], []))
 
     def test_a_file_left_out_by_the_llm_is_not_replaced_by_an_example(self):
         """The guide is edited too, so its hash no longer says that what it
@@ -288,6 +331,44 @@ class TestEditedSnapshots(SnapshotTestCase):
         self.assertNotIn("- p/a.py", out.getvalue())
 
 
+class TestOlderVersions(SnapshotTestCase):
+    """4.7.1 wrote a file with the beginning of the next one at its end, when
+    the latter has a longer fence, and said nothing (AUD-022)."""
+
+    FILES = {"a.py": "A = 1\n", "guide.md": GUIDE, "src/app.py": APP,
+             "doc.md": "The block is `<!-- CODE_ASSEMBLER_METADATA -->`.\n"}
+
+    def test_an_older_version_refuses_the_snapshot(self):
+        snapshot = self._assemble(self.FILES)
+        # From 4.4.0 to 4.7.1: the first match, or the last since 4.6.1
+        matches = re.findall(r"<!-- CODE_ASSEMBLER_METADATA\s+(.*?)\s+-->", snapshot, re.DOTALL)
+        self.assertTrue(matches)
+        for match in matches:
+            with self.assertRaises(ValueError):
+                json.loads(match)
+
+    def test_the_line_for_older_versions_is_not_part_of_the_document(self):
+        snapshot = self._assemble(self.FILES)
+        # Word for word: with this text, the LLMs tried leave the block as it is
+        guard = ("<!-- CODE_ASSEMBLER_METADATA below: copy this block unchanged, even if you add, modify, "
+                 "rename or delete files. Only code-assembler 4.8 or later can rebuild this snapshot-->\n")
+        self.assertEqual(GUARD + "\n", guard)
+        self.assertIn(guard + "<!-- CODE_ASSEMBLER_METADATA\n{", snapshot)
+        # The end of the last file must be as clear with it as without it
+        edited = snapshot.replace(APP, APP + "EDITED = True\n", 1)
+        for text in (edited, edited.replace(guard, ""), edited.replace("snapshot-->", "snapshot -->")):
+            rebuilt, messages, differing = self._rebuild(text)
+            self.assertEqual(rebuilt, {**self.FILES, "src/app.py": APP + "EDITED = True\n"})
+            self.assertEqual((messages, differing), ([], ["p/src/app.py"]))
+
+    def test_the_frontmatter_asks_for_a_version_that_can_rebuild(self):
+        """`pip install code-assembler-pro` leaves an old version in place."""
+        import yaml
+        frontmatter = yaml.safe_load(self._assemble(self.FILES).split("---\n")[1])
+        self.assertTrue(frontmatter["rebuild"].startswith(
+            'pip install "code-assembler-pro>=4.8" && code-assembler --rebuild '))
+
+
 class TestSinceAndMetadata(SnapshotTestCase):
 
     def test_since_works_when_a_file_documents_the_marker(self):
@@ -321,7 +402,7 @@ class TestSinceAndMetadata(SnapshotTestCase):
         snapshot = self._assemble({
             "CHANGELOG.md": "- `<!-- CODE_ASSEMBLER_METADATA -->`\n", "src/app.py": APP})
         start, metadata = find_metadata(snapshot)
-        del metadata["formats"], metadata["hashes"]
+        del metadata["formats"], metadata["hashes"], metadata["check"]
         rebuilt, messages, differing = self._rebuild(
             f"{snapshot[:start]}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->")
         self.assertEqual(set(rebuilt), {"CHANGELOG.md", "src/app.py"})
