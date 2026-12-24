@@ -4,6 +4,7 @@ exactly (AUD-035). The same checks run on the standard library, and on a sample
 of each other language: see .github/scripts/check_maps.py.
 """
 import ast
+import importlib.util
 import os
 import sys
 import tempfile
@@ -12,11 +13,11 @@ import warnings
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from code_assembler.compressor import GRAMMARS, CodeCompressor, Compressed
+from code_assembler.compressor import GRAMMARS, CodeCompressor, Compressed, _hide_macros
 from code_assembler.constants import DATA_LANGUAGES, LANGUAGE_MAP
 from code_assembler.core import assemble_codebase
 
@@ -231,6 +232,90 @@ class TestCompressedSnapshot(unittest.TestCase):
         self.assertIn('"docstrings_only" never did anything', errors)
         with self.assertRaisesRegex(ValueError, "signatures, summaries"):
             self.assemble(files, compress_level="other")
+
+
+class TestHeaders(unittest.TestCase):
+    """What can be checked of the C and C++ maps without the parsers."""
+
+    def test_the_macro_before_a_name_is_hidden(self):
+        """`class EXPORT Store {` was read as a function, and emptied."""
+        for source in (
+                "class DB_EXPORT Store {", "class DB_EXPORT Store final : public Base {",
+                "struct DB_EXPORT(x) Store;", "union API_ Store\n{", "class A_API B_API Store {",
+                "template <> class DB_EXPORT Store<int> {", "enum DB_EXPORT Store : int {"):
+            with self.subTest(source=source):
+                shown = _hide_macros(source.encode()).decode()
+                self.assertEqual(len(shown), len(source))
+                self.assertEqual(shown.count("\n"), source.count("\n"))
+                self.assertNotRegex(shown, "EXPORT|API")
+
+    def test_a_name_in_capitals_is_not_a_macro(self):
+        for source in (
+                "class URL {", "class URL final {", "class URL : public Base {", "struct TM tm = {0};",
+                "struct FLAGS field : 3;", "struct NODE *next;", "struct NODE make(void) {", "class URL::Part {"):
+            with self.subTest(source=source):
+                self.assertEqual(_hide_macros(source.encode()).decode(), source)
+
+    def test_a_header_does_without_the_parser_of_cpp(self):
+        """It is tried for a `.h`, but a project of C is not asked to install it."""
+        def load(package):
+            if package == "tree_sitter_cpp":
+                raise ImportError
+            return MagicMock()
+
+        with patch.dict(sys.modules, {"tree_sitter": MagicMock()}), redirect_stdout(StringIO()) as out, \
+                patch("importlib.import_module", side_effect=load):
+            compressor = CodeCompressor([".h"])
+        self.assertEqual(set(compressor.parsers), {"c"})
+        self.assertEqual(out.getvalue(), "")
+
+
+# Without the parsers, the tests below are not collected: skipped, they would be
+# more than the one that CI allows. The "Code maps" job installs them and runs
+# this file.
+if all(map(importlib.util.find_spec, (
+        "tree_sitter", "tree_sitter_c", "tree_sitter_cpp"))):
+
+    class TestMapsWithParsers(unittest.TestCase):
+
+        def map(self, source, name):
+            result = CodeCompressor([Path(name).suffix]).map(source, name)
+            self.assertIsNone(result.whole)
+            return result
+
+        def test_nothing_that_a_header_declares_is_lost(self):
+            """Namespaces and classes were taken for functions, and emptied."""
+            source = (
+                "namespace db {\n"
+                "class DB_EXPORT Store {\n public:\n"
+                "  virtual bool open(const char* name) = 0;\n  void close();\n"
+                "  int size() const { return hidden(); }\n"
+                "  explicit operator bool() const { return hidden(); }\n};\n"
+                "struct DB_EXPORT Options final : public Base { int limit; };\n"
+                "inline Store::operator int() const { return hidden(); }\n}\n")
+            result = self.map(source, "a.h")
+            for kept in ("namespace db", "class DB_EXPORT Store", "open(const char* name) = 0", "void close();",
+                         "struct DB_EXPORT Options", "int limit;"):
+                with self.subTest(kept=kept):
+                    self.assertIn(kept, result.text)
+            self.assertNotIn("hidden", result.text)
+            self.assertFalse(result.partial)
+
+        def test_what_has_no_parameters_is_not_emptied(self):
+            """A macro that isn't seen: the map keeps more, and says it."""
+            for name in ("a.h", "a.cpp", "a.c"):
+                with self.subTest(file=name):
+                    result = self.map("class kept_api Store {\n  int size;\n  void close();\n};\n", name)
+                    self.assertIn("void close();", result.text)
+                    self.assertTrue(result.partial)
+
+        def test_a_struct_of_c_with_a_macro(self):
+            source = "struct API s {\n  int a;\n};\nstatic int f(int x) { return hidden(x); }\n"
+            for name in ("a.h", "a.c"):
+                with self.subTest(file=name):
+                    result = self.map(source, name)
+                    self.assertEqual(result.text, source.replace("{ return hidden(x); }", "{ /* ... */ }"))
+                    self.assertFalse(result.partial)
 
 
 if __name__ == "__main__":

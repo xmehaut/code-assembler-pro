@@ -77,6 +77,8 @@ class Grammar:
     arrows: FrozenSet[str] = frozenset()
     # {node: children that hold the bodies}: it is then not a body itself
     accessors: Dict[str, FrozenSet[str]] = field(default_factory=dict)
+    # A definition without parameters is not a function: see `_has_parameters`
+    needs_parameters: bool = False
 
     @property
     def pip_name(self) -> str:
@@ -107,8 +109,9 @@ GRAMMARS: Dict[str, Grammar] = {
         # The only blocks that are not in a function are those that initialize
         "block": "",
     }),
-    "c": Grammar("tree_sitter_c", _with_body("function_definition")),
-    "cpp": Grammar("tree_sitter_cpp", _with_body("function_definition", "lambda_expression")),
+    "c": Grammar("tree_sitter_c", _with_body("function_definition"), needs_parameters=True),
+    "cpp": Grammar("tree_sitter_cpp", _with_body("function_definition", "lambda_expression"),
+                   needs_parameters=True),
     "csharp": Grammar("tree_sitter_c_sharp", {
         **_with_body("method_declaration", "constructor_declaration", "destructor_declaration",
                      "operator_declaration", "conversion_operator_declaration",
@@ -138,6 +141,23 @@ GRAMMARS: Dict[str, Grammar] = {
     }, arrows=frozenset({"->"})),
     "scala": Grammar("tree_sitter_scala", {"function_definition": "body", "lambda_expression": "=>"}),
 }
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What tree-sitter found in a file."""
+    language: str  # of the grammar that read it: a `.h` file may be C++
+    root: Any
+    functions: List[Tuple[Any, Any]]  # (node, body)
+    left: List[Any]  # what looks like a function, but stays in the map
+
+    @property
+    def partial(self) -> bool:
+        return self.root.has_error or bool(self.left)
+
+    @property
+    def doubts(self) -> int:
+        return len(self.left) + _errors(self.root)
 
 
 class CodeCompressor:
@@ -178,6 +198,8 @@ class CodeCompressor:
             lang for lang in map(self._ext_to_lang, extensions) if lang in GRAMMARS}
         if not langs_needed:
             return
+        # A `.h` file may be C++. Without that parser, the one of C does alone
+        optional = {"cpp"} - langs_needed if ".h" in map(str.lower, extensions) else set()
 
         # Check tree-sitter core first
         try:
@@ -189,13 +211,13 @@ class CodeCompressor:
             )
             return
 
-        for lang in sorted(langs_needed):
+        for lang in sorted(langs_needed | optional):
             grammar = GRAMMARS[lang]
             try:
                 module = importlib.import_module(grammar.package)
                 self.parsers[lang] = Parser(Language(getattr(module, grammar.entry)()))
             except ImportError:
-                if grammar.pip_name not in self._missing_packages:
+                if lang not in optional and grammar.pip_name not in self._missing_packages:
                     self._missing_packages.append(grammar.pip_name)
             except Exception as exc:
                 print(f"  {EMOJI['warning']} Parser load failed for {lang}: {exc}")
@@ -241,7 +263,7 @@ class CodeCompressor:
             if lang == "python":
                 return Compressed(_python_map(content, self.level == "summaries"))
             if lang in self.parsers:
-                return self._treesitter_map(content, lang)
+                return self._treesitter_map(content, file_path)
         except SyntaxError as error:
             line = f" on line {error.lineno}" if error.lineno else ""
             return Compressed(content, f"syntax error{line}")
@@ -251,12 +273,35 @@ class CodeCompressor:
             return Compressed(content, f"needs tree-sitter and {GRAMMARS[lang].pip_name}")
         return Compressed(content, f"no compression for {lang or extension or 'this sort of file'}")
 
-    def _treesitter_map(self, content: str, lang: str) -> Compressed:
+    def read(self, content: str, file_path: str) -> Reading:
+        """The functions of a file whose language has a parser."""
+        extension = Path(file_path).suffix.lower()
+        language = self._ext_to_lang(extension)
         source = content.encode("utf-8")
-        root = self.parsers[lang].parse(source).root_node
-        edits = [_body_edit(node, body, source, GRAMMARS[lang])
-                 for node, body in treesitter_functions(root, GRAMMARS[lang])]
-        return Compressed(_apply(source, edits), partial=root.has_error)
+        if language in ("c", "cpp"):
+            source = _hide_macros(source)
+        reading = self._read(source, language)
+        # A `.h` file may be C or C++: the grammar that has the fewest doubts wins
+        if extension == ".h" and "cpp" in self.parsers and reading.partial:
+            other = self._read(source, "cpp")
+            if other.doubts < reading.doubts:
+                return other
+        return reading
+
+    def _read(self, source: bytes, language: str) -> Reading:
+        root = self.parsers[language].parse(source).root_node
+        left: List[Any] = []
+        functions = list(treesitter_functions(root, GRAMMARS[language], left))
+        return Reading(language, root, functions, left)
+
+    def _treesitter_map(self, content: str, file_path: str) -> Compressed:
+        reading = self.read(content, file_path)
+        # The positions are those of the content: the parser may have been shown
+        # less of it, but not moved
+        source = content.encode("utf-8")
+        grammar = GRAMMARS[reading.language]
+        edits = [_body_edit(node, body, source, grammar) for node, body in reading.functions]
+        return Compressed(_apply(source, edits), partial=reading.partial)
 
 
 def _apply(source: bytes, edits: List[_Edit]) -> str:
@@ -414,16 +459,66 @@ def _summary(docstring: str) -> Optional[str]:
 # Other languages — tree-sitter
 # ----------------------------------------------------------------------
 
-def treesitter_functions(root: Any, grammar: Grammar) -> Iterator[Tuple[Any, Any]]:
-    """(node, body) of the functions that are not in the body of another one."""
+# The macros of `class EXPORT Name {`, `struct EXPORT(x) Name : Base {`… in C and
+# C++. The parser reads such a class as a function, and its members as the body.
+_EXPORT_MACROS_RE = re.compile(
+    rb"\b((?:class|struct|union|enum)\s+)"
+    rb"((?:[A-Z_][A-Z0-9_]*(?:\([^()\r\n]*\))?\s+)+)"
+    # the name, which is not the `final` of `class URL final`, and what follows
+    # it: not the width of a bit field, as in `struct TAG field : 3;`
+    rb"(?=(?!final\b)[A-Za-z_]\w*\s*(?:final\b\s*)?(?:[{;<]|:(?!:)(?!\s*\d)))")
+
+
+def _hide_macros(source: bytes) -> bytes:
+    """Spaces instead of them: the parser sees as many bytes and lines."""
+    return _EXPORT_MACROS_RE.sub(lambda m: m[1] + re.sub(rb"[^\r\n]", b" ", m[2]), source)
+
+
+def treesitter_functions(
+        root: Any, grammar: Grammar, left: Optional[List[Any]] = None) -> Iterator[Tuple[Any, Any]]:
+    """
+    (node, body) of the functions that are not in the body of another one.
+
+    What looks like a function but must stay in the map is added to `left`.
+    """
+    left = [] if left is None else left
     nodes = [root]
     while nodes:
         node = nodes.pop()
         body = _body_of(node, grammar)
-        if body is not None:
+        if (body is not None and grammar.needs_parameters and node.type == "function_definition"
+                and not _has_parameters(node)):
+            left.append(node)
+            body = None  # what it holds is not the body of a function
+        elif body is not None:
             yield node, body
         if body is not node:
             nodes += [child for child in node.children if child != body]
+
+
+def _has_parameters(node: Any) -> bool:
+    """
+    `int f(void) {` declares parameters, and `operator bool() {` too. `namespace
+    a {` and `class foo_api Name {`, which the parser may take for definitions,
+    do not.
+    """
+    declarator = node.child_by_field_name("declarator")
+    while declarator is not None and not declarator.type.endswith("function_declarator"):
+        declarator = (declarator.child_by_field_name("declarator")
+                      or declarator.child_by_field_name("name")  # `S::operator bool`
+                      or next((child for child in declarator.named_children
+                               if child.type.endswith(("declarator", "operator_cast"))), None))
+    return declarator is not None
+
+
+def _errors(root: Any) -> int:
+    """How many areas the parser did not understand."""
+    count, nodes = 0, [root]
+    while nodes:
+        node = nodes.pop()
+        count += node.type == "ERROR" or node.is_missing
+        nodes += [child for child in node.children if child.has_error or child.is_missing]
+    return count
 
 
 def _body_of(node: Any, grammar: Grammar) -> Optional[Any]:

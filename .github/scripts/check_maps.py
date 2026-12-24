@@ -21,7 +21,8 @@ For the others:
 4. the map of a map is the same one: an expression that becomes a block, as in
    `x => x * 2`, changes nothing either.
 In a sample, `hidden` is in every body and nowhere else, and all the other names
-start with `kept`.
+start with `kept`. The map of a sample whose name starts with `partial`, and
+no other, is said to be partial.
 """
 import ast
 import re
@@ -35,7 +36,7 @@ if "--installed" not in sys.argv:
     sys.path.insert(0, str(ROOT / "src"))
 
 from code_assembler.compressor import (  # noqa: E402
-    GRAMMARS, CodeCompressor, parse_python, python_definitions, treesitter_functions)
+    GRAMMARS, CodeCompressor, parse_python, python_definitions)
 from code_assembler.constants import LANGUAGE_MAP  # noqa: E402
 from code_assembler.file_io import decode_source  # noqa: E402
 
@@ -144,16 +145,11 @@ COMMENTS = {"ruby": "\n# hidden\n", "lua": "--[[ hidden ]]"}
 
 def check_other(source: str, name: str, compressor: CodeCompressor) -> list:
     result = compressor.map(source, name)
-    language = LANGUAGE_MAP[Path(name).suffix.lower()]
     if result.whole:
         return [f"left whole: {result.whole}"]
-    parser, grammar = compressor.parsers[language], GRAMMARS[language]
-
-    def parse(text: str) -> tuple:
-        root = parser.parse(text.encode("utf-8")).root_node
-        return root, list(treesitter_functions(root, grammar))
-
-    (root, found), (map_root, map_found) = parse(source), parse(result.text)
+    reading, again = compressor.read(source, name), compressor.read(result.text, name)
+    language, grammar = reading.language, GRAMMARS[reading.language]
+    root, found, map_root, map_found = reading.root, reading.functions, again.root, again.functions
     problems = []
     if map_root.has_error and not root.has_error:
         problems.append("the map has a new syntax error")
@@ -187,10 +183,12 @@ def check_other(source: str, name: str, compressor: CodeCompressor) -> list:
 def check_sample(path: Path, compressor: CodeCompressor) -> list:
     """What the grammar table does not know can't be seen by the other checks."""
     source = path.read_text(encoding="utf-8")
-    text = compressor.map(source, path.name).text
-    lost = set(re.findall(r"(?i)kept\d+", source)) - set(re.findall(r"(?i)kept\d+", text))
+    result = compressor.map(source, path.name)
+    lost = set(re.findall(r"(?i)kept\d+", source)) - set(re.findall(r"(?i)kept\d+", result.text))
     problems = [f"lost: {', '.join(sorted(lost))}"] if lost else []
-    return problems + ["a body is left"] * ("hidden" in text)
+    if result.partial != path.stem.startswith("partial"):
+        problems.append("said to be partial" if result.partial else "not said to be partial")
+    return problems + ["a body is left"] * ("hidden" in result.text)
 
 
 def main() -> int:
