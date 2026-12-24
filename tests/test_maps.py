@@ -323,6 +323,16 @@ if all(map(importlib.util.find_spec, (
                     self.assertEqual(result.text, source.replace("{ return hidden(x); }", "{ /* ... */ }"))
                     self.assertFalse(result.partial)
 
+        def test_a_body_that_is_never_closed_takes_nothing_with_it(self):
+            """It went to the end of the file, with the functions that follow."""
+            for name, start in (("a.c", "int f(int a)"), ("a.js", "function f(a)")):
+                with self.subTest(file=name):
+                    following = start.replace("f(", "g(") + " {\n  return hidden;\n}\n"
+                    result = self.map(f"{start} {{\n  if (a) {{\n  return 1;\n}}\n\n{following}", name)
+                    self.assertIn(start.replace("f(", "g("), result.text)
+                    self.assertNotIn("hidden", result.text)
+                    self.assertTrue(result.partial)
+
         def test_an_expression_cut_by_a_directive_stays(self):
             """It was replaced with its `;`, or in part: no map (AUD-051)."""
             kept = "    static H? F() =>\n#if NET\n        new H { P = null };\n#else\n        null;\n#endif\n"

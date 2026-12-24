@@ -493,6 +493,9 @@ def treesitter_functions(
                 and not _has_parameters(node)):
             left.append(node)
             body = None  # what it holds is not the body of a function
+        elif body is not None and _is_unclosed(body):
+            left.append(node)
+            body = None  # it goes to the end of the file, with what follows
         elif body is not None and grammar.may_be_cut and _is_cut(body):
             left.append(node)
         elif body is not None:
@@ -514,6 +517,17 @@ def _has_parameters(node: Any) -> bool:
                       or next((child for child in declarator.named_children
                                if child.type.endswith(("declarator", "operator_cast"))), None))
     return declarator is not None
+
+
+def _is_unclosed(body: Any) -> bool:
+    """A body that opens a brace, and whose closing one the parser did not find."""
+    # Kotlin and C# may put the braces in a node of their own
+    while body.children and body.children[0].type != "{" and body.children[0].start_byte == body.start_byte:
+        body = body.children[0]
+    if not body.children or body.children[0].type != "{":
+        return False
+    last = body.children[-1]
+    return last.type != "}" or last.is_missing
 
 
 def _is_cut(body: Any) -> bool:
