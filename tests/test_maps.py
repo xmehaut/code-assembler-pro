@@ -9,14 +9,15 @@ import sys
 import tempfile
 import unittest
 import warnings
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
-from code_assembler.compressor import CodeCompressor, Compressed
+from code_assembler.compressor import GRAMMARS, CodeCompressor, Compressed
+from code_assembler.constants import DATA_LANGUAGES, LANGUAGE_MAP
 from code_assembler.core import assemble_codebase
 
 
@@ -137,8 +138,8 @@ class TestCompressedSnapshot(unittest.TestCase):
                     Path(name).write_text(text, encoding="utf-8")
                 with redirect_stderr(StringIO()) as errors:
                     snapshot = assemble_codebase(
-                        ["src"], [".py", ".md"], output="s.md", show_progress=False,
-                        **{"compress": True, **options})
+                        ["src"], [".py", ".md", ".json", ".r"], output="s.md",
+                        **{"compress": True, "show_progress": False, **options})
             finally:
                 os.chdir(previous)
         return snapshot, errors.getvalue().replace("\\", "/")
@@ -146,13 +147,13 @@ class TestCompressedSnapshot(unittest.TestCase):
     def test_a_file_left_whole_is_named(self):
         """It passed for a map, and its bodies for what the file offers."""
         snapshot, errors = self.assemble({
-            "src/ok.py": "def f():\n    return hidden\n", "src/bad.py": "def f(:\n", "src/doc.md": "# Doc\n"})
+            "src/ok.py": "def f():\n    return hidden\n", "src/bad.py": "def f(:\n", "src/a.r": "f()\n"})
         self.assertNotIn("hidden", snapshot)
         self.assertIn(
             "Not compressed: 2 file(s), whole in this document\n\n"
-            "- `src/bad.py`: syntax error on line 1\n- `src/doc.md`: no compression for markdown\n", snapshot)
+            "- `src/a.r`: no compression for r\n- `src/bad.py`: syntax error on line 1\n", snapshot)
         self.assertIn("Not compressed, syntax error on line 1: src/bad.py.\n", errors)
-        self.assertIn("Not compressed, no compression for markdown: src/doc.md.\n", errors)
+        self.assertIn("Not compressed, no compression for r: src/a.r.\n", errors)
         self.assertNotIn("ok.py", errors)
 
     def test_a_missing_parser_is_a_reason(self):
@@ -161,16 +162,49 @@ class TestCompressedSnapshot(unittest.TestCase):
             "a.js": "needs tree-sitter and tree-sitter-javascript",
             "a.cs": "needs tree-sitter and tree-sitter-c-sharp",
             "a.r": "no compression for r", "a.rare": "no compression for .rare",
-            "Makefile": "no compression for this sort of file",
+            "run": "no compression for this sort of file",
         }.items():
             with self.subTest(file=name):
                 self.assertEqual(compressor.map("f() {}\n", name), Compressed("f() {}\n", reason))
 
     def test_stderr_stays_short(self):
-        snapshot, errors = self.assemble({f"src/{i:02}.md": "x\n" for i in range(12)})
+        snapshot, errors = self.assemble({f"src/{i:02}.r": "x\n" for i in range(12)})
         self.assertEqual(errors.count("\n"), 1)
-        self.assertIn("src/09.md and 2 more, named in the snapshot.", errors)
-        self.assertEqual(snapshot.count(": no compression for markdown\n"), 12)
+        self.assertIn("src/09.r and 2 more, named in the snapshot.", errors)
+        self.assertEqual(snapshot.count(": no compression for r\n"), 12)
+
+    def test_nothing_is_said_of_documents_and_data(self):
+        """Said each time, it hid the messages that matter."""
+        files = {"src/doc.md": "# Doc\n", "src/a.json": "{}\n"}
+        for options in ({}, {"max_file_size_mb": 0.000001, "truncate_large_files": True}):
+            with self.subTest(options=options), redirect_stdout(StringIO()) as out:
+                snapshot, errors = self.assemble(files, **options)
+                self.assertNotIn("ompressed", snapshot + out.getvalue())
+                self.assertNotIn("compress", errors)
+        with redirect_stdout(StringIO()) as out:
+            self.assemble({**files, "src/a.py": "x = 1\n"}, show_progress=True)
+        self.assertEqual([line.split()[1] for line in out.getvalue().split("\n") if "[compressed]" in line], ["a.py"])
+
+    def test_what_is_a_document_or_data(self):
+        for name, content in {
+            "a.md": "", "a.yml": "", "a.toml": "", "a.html": "", "a.CSS": "", "a.txt": "", "a.tf": "", "a.j2": "",
+            ".gitignore": "", ".env": "", ".env.local": "", "prod.env": "", "Dockerfile": "", "LICENSE": "",
+        }.items():
+            with self.subTest(file=name):
+                self.assertTrue(CodeCompressor.is_data(content, f"src/{name}"))
+        for name, content in {"a.py": "", "a.js": "", "a.r": "", "a.sh": "", "a.sql": "", "a.vue": "", "a.zig": "",
+                              "run": "#!/bin/sh\n"}.items():
+            with self.subTest(file=name):
+                self.assertFalse(CodeCompressor.is_data(content, f"src/{name}"))
+
+    def test_every_language_is_one_or_the_other(self):
+        """A new one that is neither here nor in DATA_LANGUAGES: choose."""
+        code = {
+            "python", *GRAMMARS, "r", "objective-c", "julia", "perl", "dart", "elm", "elixir", "erlang", "clojure",
+            "fsharp", "haskell", "ocaml", "verilog", "vhdl", "vue", "svelte", "astro", "bash", "zsh", "fish",
+            "powershell", "batch", "sql", "gradle", "cmake"}
+        self.assertEqual(set(LANGUAGE_MAP.values()), code | DATA_LANGUAGES)
+        self.assertEqual(code & DATA_LANGUAGES, set())
 
     def test_a_file_that_was_cut_is_named(self):
         snapshot, _ = self.assemble(

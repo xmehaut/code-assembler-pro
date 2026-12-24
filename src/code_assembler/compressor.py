@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
 
-from .constants import LANGUAGE_MAP, EMOJI
+from .constants import DATA_LANGUAGES, EMOJI, LANGUAGE_MAP
 
 # (start, end, replacement), in bytes. They never overlap.
 _Edit = Tuple[int, int, bytes]
@@ -210,6 +210,18 @@ class CodeCompressor:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def is_data(content: str, file_path: str) -> bool:
+        """Whether a file has no map by nature: see DATA_LANGUAGES."""
+        name = Path(file_path).name.lower()
+        extension = Path(name).suffix
+        if name.startswith(".env") or extension == ".env":  # shown as a shell script
+            return True
+        language = LANGUAGE_MAP.get(extension or name)
+        if language is None and not extension:  # LICENSE, Dockerfile… or a script
+            return not content.startswith("#!")
+        return language in DATA_LANGUAGES
 
     def compress(self, content: str, file_path: str) -> str:
         """The map of a file, or its content if it has none: see `map`."""

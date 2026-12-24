@@ -5,7 +5,7 @@ This module contains all constant values used throughout the package,
 including language mappings, file extensions, and default configurations.
 """
 
-from typing import Dict
+from typing import Dict, FrozenSet
 
 try:
     from importlib.metadata import version as _get_version
@@ -161,6 +161,18 @@ LANGUAGE_MAP: Dict[str, str] = {
     ".ipynb": "json",
     ".jsonl": "json",
 }
+
+# Documents and data. They have no functions, so `--compress` has nothing to
+# leave out, and says nothing. It names the files of any other language that it
+# leaves whole. When in doubt, don't add a language here: SQL, the shells and the
+# single-file components (Vue…) may hold functions.
+DATA_LANGUAGES: FrozenSet[str] = frozenset({
+    "markdown", "rst", "asciidoc", "text",
+    "html", "xml", "css", "scss", "sass", "less",
+    "jinja2", "liquid", "handlebars", "mustache",
+    "json", "yaml", "toml", "ini", "csv", "properties",
+    "graphql", "protobuf", "prisma", "hcl", "dockerfile", "makefile",
+})
 
 # Default exclude patterns
 DEFAULT_EXCLUDE_PATTERNS = [

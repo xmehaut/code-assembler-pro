@@ -227,7 +227,7 @@ def connect(host: str, port: int, timeout: float = 30.0) -> Connection:
 
 - **Only the body is replaced, exactly.** So a change in a body, a comment included, doesn't change the map by a byte. In the other languages, a body becomes `{ /* ... */ }`, even if it is a mere expression (`x => x * 2`), wherever that is valid code. A map can always be parsed again.
 - **`--compress-level summaries`** keeps only the first line of each docstring, in Python: the map of a well-documented project is about a third shorter.
-- **A file that is left whole is named**, with the reason, on stderr and under *Stats*: a missing parser, a language that isn't supported, or a syntax error in Python. For the other languages, a map is made even if the parser doesn't understand everything (a C macro, say), and the file is named too.
+- **A file that is left whole is named**, with the reason, on stderr and under *Stats*: a missing parser, a language that isn't supported, or a syntax error in Python. For the other languages, a map is made even if the parser doesn't understand everything (a C macro, say), and the file is named too. Documents and data (Markdown, JSON, YAML, CSS…) have no functions: they stay whole, and nothing is said.
 
 **Language support:**
 

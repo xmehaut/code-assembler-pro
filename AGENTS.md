@@ -289,7 +289,9 @@ else (`tree-sitter-javascript`, `tree-sitter-rust`, etc.). If a tree-sitter
 parser is missing, `compress()` must return the original content without
 raising an exception — never let the assembly crash because of a missing
 parser. But say it: a file left whole must not pass for a map
-(`Compressed.whole`).
+(`Compressed.whole`). Documents and data are the exception, since they have no
+functions: a new language in `LANGUAGE_MAP` goes in `DATA_LANGUAGES` too if it
+is one of them.
 
 **A map changes only when what the file offers does.** okf-lake makes a new
 version of a document each time its map changes, so the exact extent of a
