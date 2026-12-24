@@ -11,6 +11,7 @@ it can't carry goes to the `formats` key of the metadata block.
 
 import codecs
 import json
+import re
 import os
 import shutil
 import sys
@@ -453,6 +454,7 @@ class TestSnapshotsWithoutFormats(RoundTripTestCase):
         del meta["formats"], meta["hashes"], meta["check"]
         text = snapshot.read_text(encoding="utf-8")
         head = text[:find_metadata(text)[0]]
+        head = re.sub(r'(?m)^generator_version: ".*"$', 'generator_version: "4.7.1"', head, count=1)
         snapshot.write_text(
             f"{head}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(meta)}\n-->", encoding="utf-8")
 

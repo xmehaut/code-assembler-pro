@@ -310,7 +310,9 @@ class CodebaseAssembler:
 
         document = frontmatter + header + "\n\n" + full_content
         reader = SnapshotReader(document, lambda key, text: hash(text) == self._contents[key])
-        reader.read(list(self._contents))
+        for key, content in reader.read(list(self._contents)).items():
+            if content.text is None:  # one that was compressed or cut is not intact
+                warn(f"{_on_one_line(key)}: --rebuild can't read it back from this snapshot.")
         metadata_block = self.formatter.generate_metadata_block(
             self.toc_entries, reader.quoted, reader.copies, reader.blocks)
 
@@ -330,6 +332,12 @@ class CodebaseAssembler:
         print(f"   {EMOJI['target']} Tokens: ~{format_number(self.stats.estimated_tokens)}")
         if self.config.compress:
             print(f"   {EMOJI['recycle']} Compression: {self.config.compress_level}")
+
+
+def _on_one_line(name: str) -> str:
+    """A name may hold a line ending: a message is one line."""
+    return re.sub("[\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]",
+                  lambda found: found.group().encode("unicode_escape").decode(), name)
 
 
 def assemble_codebase(

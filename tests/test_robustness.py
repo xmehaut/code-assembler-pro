@@ -190,6 +190,8 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
         mock_rebuilder.unused = []
         mock_rebuilder.outside = []
         mock_rebuilder.altered = False
+        mock_rebuilder.new_not_written = 0
+        mock_rebuilder.fewer = []
 
         with patch("code_assembler.cli.parse_args", return_value=args):
             with patch("code_assembler.rebuilder.CodebaseRebuilder", return_value=mock_rebuilder):
@@ -954,8 +956,8 @@ class TestSinceSameMinute(unittest.TestCase):
         """
         `mkdir src; mv *.py src/`, then `--since` on src/: seen from the
         paths alone, it can't be told from a snapshot made inside src/ and
-        compared from its parent. The answer stays "No changes detected",
-        as in 4.7.1, but stderr says which directory was used.
+        compared from its parent. Nothing is listed, as in 4.7.1, but stderr
+        says which directory was used, and the delta that one was.
         """
         os.chdir(self.project)
         v1 = self._assemble("v1.md")
@@ -965,8 +967,9 @@ class TestSinceSameMinute(unittest.TestCase):
             f.rename(src / f.name)
 
         delta, err = self._delta_document(v1, src)
-        self.assertIn("No changes detected", delta)
-        self.assertNotIn("listed in the snapshot", delta)
+        self.assertIn("2 of 2 were found from another directory", delta)
+        self.assertNotIn("No changes detected", delta)
+        self.assertNotIn(str(src), delta)
         self.assertIn(f"were found from {src}", err)
 
     def test_since_in_a_worktree_nested_in_its_repository(self):
@@ -1217,7 +1220,11 @@ class TestSinceSameMinute(unittest.TestCase):
                     os.chdir(run_from)
                     self.assertEqual(self._delta(v1, self.project), (set(), set(), set()))
                     delta = self._assemble("delta.md", since=v1).read_text(encoding="utf-8")
-                    self.assertIn("No changes detected", delta)
+                    # From elsewhere, the delta says where it looked instead
+                    self.assertTrue("No changes detected" in delta
+                                    or "found from another directory" in delta)
+                    for listed in ("Modified (", "Added (", "Deleted ("):
+                        self.assertNotIn(listed, delta)
 
     def test_since_from_a_directory_with_a_namesake_says_why_files_are_new(self):
         """

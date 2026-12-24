@@ -177,7 +177,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a code block was not used, or if the metadata block was changed) |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a new file was not written, if a file that a README shows is in one block less, if a code block was not used, or if the metadata block was changed) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |

@@ -253,7 +253,12 @@ def _locate_snapshot(
             f"{best_root}, which was used instead. If the snapshot was not made "
             "there, moved or copied files may be missing from the delta."
         )
-        return _LocatedSnapshot(best_root, best_files | on_drives)
+        return _LocatedSnapshot(best_root, best_files | on_drives, note=(
+            "None of the files listed in the snapshot exists where this delta was made "
+            f"from; {best_count} of {total} were found from another directory, which was "
+            "used instead. If the snapshot was not made there, moved or copied files may "
+            "be missing from the delta."
+        ))
 
     warn(
         f"--since: can't tell which directory the paths in {md_file} are "

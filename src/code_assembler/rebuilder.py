@@ -15,7 +15,7 @@ from .file_io import encode_source, has_lost_invalid_bytes, is_guess
 from .paths import reason_to_refuse, without_common_climb
 from .snapshot import (
     FoundContent, SnapshotReader, UnusedBlock, find_metadata, frontmatter_int, has_guard,
-    metadata_check, text_after_metadata)
+    made_by, metadata_check, text_after_metadata)
 from .utils import bytes_sha256
 
 # Matches only the exact, static last line core.py appends when it
@@ -49,6 +49,11 @@ class CodebaseRebuilder:
         # Number of files of the snapshot that were not written, None if the
         # snapshot could not be read
         self.missing: Optional[int] = None
+        # Files added since the assembly that were not written
+        self.new_not_written = 0
+        # Files found intact, in fewer blocks than at the assembly: one may
+        # be gone, and the one that is left an example of it
+        self.fewer: List[str] = []
         # Code blocks that are in no file, and were not there at the assembly:
         # a file added with another heading than the one expected, maybe
         self.unused: List[UnusedBlock] = []
@@ -78,7 +83,8 @@ class CodebaseRebuilder:
         # 4.7 wrote none of these. An LLM may have taken one out: without
         # `formats`, the snapshot would be read as if 4.7 had made it.
         if ("check" in self.metadata or "formats" in self.metadata
-                or has_guard(self.md_content, self._metadata_start)):
+                or has_guard(self.md_content, self._metadata_start)
+                or made_by(self.md_content) >= (4, 8)):
             self.altered = self.metadata.get("check") != metadata_check(self.metadata)
             for key in ("formats", "hashes"):
                 if not isinstance(self.metadata.get(key), dict):
@@ -295,6 +301,8 @@ class CodebaseRebuilder:
             Tuple[int, List[str]]: (number of files created, list of errors)
         """
         self.missing = None
+        self.new_not_written = 0
+        self.fewer = []
         self.unused = []
         self.outside = []
         self.altered = False
@@ -353,6 +361,9 @@ class CodebaseRebuilder:
                         "on purpose.")
 
                 if self.dry_run:
+                    if found.fewer:
+                        self.fewer.append(rel_path)
+                        errors.append(f"Warning: {rel_path}: {found.problem}.")
                     print(f"[DRY-RUN] Would create: {target_path}")
                     created_count += 1
                     if is_new:
@@ -368,6 +379,8 @@ class CodebaseRebuilder:
                     self._write(rel_path, target_path, data)
                     errors.extend(
                         self._format_warnings(rel_path, content, file_format, found.intact))
+                    if found.fewer:
+                        self.fewer.append(rel_path)
                     if found.problem:
                         errors.append(f"Warning: {rel_path}: {found.problem}.")
                     if is_new:
@@ -402,7 +415,10 @@ class CodebaseRebuilder:
                 # 4.7 also counted a file twice if two of the paths led to it
                 + (": some are missing." if formats is not None else
                    ": some are missing, or were assembled twice."))
-        self.missing = max(announced, expected) - created_count
+        # Only the files of the snapshot: those added are counted apart
+        self.new_not_written = len(added) - len(self.new)
+        # An LLM may have counted the files it added in "files:", or not
+        self.missing = max(announced - len(added), len(contents)) - (created_count - len(self.new))
         if self.altered:
             errors.append(
                 "The metadata block at the end of the snapshot was changed since the assembly. "
