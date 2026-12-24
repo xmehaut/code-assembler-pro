@@ -76,7 +76,8 @@ block to a file surrounded by three backticks, use four around the file.
   code in a fence. Give it a path that no other block has. With anything else
   in the heading, such as `(new file)`, the file is not written.
 - **To rename a file**, change the path in its heading.
-- **To delete a file**, remove its heading and its block.
+- **To delete a file**, remove its heading and its block. Don't show it again
+  out of the snapshot: it would be written.
 
 **Copy the metadata block unchanged in the three cases**, without updating its
 list of files. It tells `--rebuild` which files to expect, and holds its own
@@ -255,6 +256,11 @@ tool's own markers in prose):
   of the line before it), and for the headings that name a file but have no
   block. One that isn't recorded was added by an LLM: it is reported, never
   ignored.
+- A document added or modified by an LLM may hold the original content of a
+  file, under its exact heading. The hash would decide for the wrong block, so
+  `_are_examples` looks for these once the originals are found. Not before: a
+  README that leaves a fence open looks the same until then, and an unmodified
+  snapshot must never report anything. Try random ones after any change here.
 - To put the whole snapshot in a code block, an LLM may write an invisible
   character (U+200B…) before the fences inside. `snapshot.py` calls them
   hidden: only a hidden fence closes a block opened by one, so an ordinary

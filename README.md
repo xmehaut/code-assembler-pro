@@ -112,11 +112,11 @@ Each file is written under `--output-dir`, at its path relative to the directory
 
 Your LLM may also change the list of files:
 
-- **A new file** is a block like the others: a heading with nothing but its path in backticks, then its code. It may come anywhere, even after the end of the snapshot. `--rebuild` writes it, in UTF-8 with LF line endings, and says so. It never replaces a file that was already in the output directory with another content.
+- **A new file** is a block like the others: a heading with nothing but its path in backticks, then its code. It may come anywhere, even after the end of the snapshot. `--rebuild` writes it, in UTF-8 with LF line endings, and says so. It never replaces a file that was already in the output directory with another content. If it is a document that shows other files, its fence must be longer than theirs.
 - **A renamed file** is a block with another path. The new file is written, and the old one reported as missing.
-- **A deleted file** is a block that is no longer there. It is reported as missing. `--rebuild` never deletes a file of the output directory: that's for you to do.
+- **A deleted file** is a block that is no longer there. It is reported as missing. `--rebuild` never deletes a file of the output directory: that's for you to do. If your LLM shows the deleted file in its comments, `--rebuild` can't tell it from a file that was moved out of the snapshot: it is written, and reported with its line number.
 
-So after a renaming or a deletion, the exit code is 1 by design: check that the missing files are the ones you expect.
+So after a renaming or a deletion, the exit code is 1 by design: check that the files reported are the ones you expect.
 
 **Any other code block that your LLM added is reported**, with its line number and exit code 1: `--rebuild` doesn't guess. It may be a new file whose heading isn't exactly as expected, such as ``### `src/new.py` (new file)``: correct the heading, and run the command again. Or it may be a command in the comments of your LLM: then there is nothing to do. A heading that names an unknown file, with no code block after it, is reported too. So is a file that your LLM shows again in its comments, as it was or as it is now: the one inside the snapshot is used.
 
@@ -173,7 +173,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
 | `--output` / `-o` | Output file name (default: `codebase.md`) |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing, if a code block was not used, or if the metadata block was changed) |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a code block was not used, or if the metadata block was changed) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
 | `--dry-run` | Preview rebuild without writing files |

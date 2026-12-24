@@ -188,6 +188,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
         mock_rebuilder.rebuild.return_value = (5, [])
         mock_rebuilder.missing = 0
         mock_rebuilder.unused = []
+        mock_rebuilder.outside = []
         mock_rebuilder.altered = False
 
         with patch("code_assembler.cli.parse_args", return_value=args):
