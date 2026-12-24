@@ -111,7 +111,7 @@ class TestOutputFile(ProjectTestCase):
         self.assertEqual(result["failed"], {})
         self.assertEqual(result["succeeded"]["api"], "my_api.md")
         self.assertIn("my_api.md", (self.project / "codebase_core.md").read_text(encoding="utf-8"))
-        self.assertIn("module: api", (self.project / "my_api.md").read_text(encoding="utf-8"))
+        self.assertIn('module: "api"', (self.project / "my_api.md").read_text(encoding="utf-8"))
 
     def test_at_the_root(self):
         for function, argument in ((assemble_modules, self.batch(output_file="all.md")),

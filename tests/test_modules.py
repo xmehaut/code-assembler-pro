@@ -9,7 +9,11 @@ import sys
 import shutil
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
@@ -575,6 +579,57 @@ class TestModulesExample(unittest.TestCase):
                 sorted(p.name for p in scratch.rglob("*.md")),
                 ["monorepo_snapshot_shared.md", "monorepo_snapshot_tests.md"],
             )
+
+
+class TestFrontmatterOfABatch(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        (self.root / "src").mkdir()
+        (self.root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    def assemble(self, modules):
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            result = assemble_modules({"extensions": [".py"], "show_progress": False, "modules": modules})
+        self.assertEqual(result["failed"], {})
+        read = {}
+        for name, output in result["succeeded"].items():
+            document = Path(output).read_text(encoding="utf-8")
+            read[name] = (output, yaml.safe_load(document.split("---\n")[1]))
+        return read
+
+    def test_names_and_descriptions_are_read_back_as_they_are(self):
+        names = ["yes", "123", "1.5", "null", "a, b", "a: x", "x}", "#tag", "🚀 api", "a : b", "l\u2028l"]
+        text = 'An emoji 🎉, a "quote", a \u2028, a \x85 and a \ufeff'
+        modules = {name: {"paths": ["src"], "output": f"out{number}.md", "description": text}
+                   for number, name in enumerate(names)}
+        modules["yes"]["depends_on"] = ["a, b", "null"]
+        read = self.assemble(modules)
+        for name, (_, frontmatter) in read.items():
+            with self.subTest(name=name):
+                self.assertEqual(frontmatter["module"], name)
+                self.assertEqual(frontmatter["description"], text)
+                others = {s["module"]: s for s in frontmatter["siblings"]}
+                self.assertEqual(set(others), set(names) - {name})
+                for other, sibling in others.items():
+                    self.assertEqual(sibling["description"], text)
+                    self.assertEqual(sibling["file"], read[other][0])
+        self.assertEqual(read["yes"][1]["depends_on"], ["a, b", "null"])
+
+    def test_file_leads_from_each_document_to_its_siblings(self):
+        for name in ("one", "two"):
+            (self.root / name).mkdir()
+        read = self.assemble({
+            "a": {"paths": ["src"], "output": "one/a: 1.md" if os.name != "nt" else "one/a 1.md"},
+            "b": {"paths": ["src"], "output": "two/b.md"},
+            "c": {"paths": ["src"], "output": "c.md"}})
+        for output, frontmatter in read.values():
+            for sibling in frontmatter["siblings"]:
+                there = Path(output).parent / sibling["file"]
+                self.assertEqual(os.path.normpath(there), os.path.normpath(read[sibling["module"]][0]))
 
 
 if __name__ == "__main__":

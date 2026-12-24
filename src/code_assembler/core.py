@@ -374,6 +374,15 @@ def _assemble_to_file(assembler: CodebaseAssembler) -> str:
     return content
 
 
+def _path_between(output: str, other: str) -> str:
+    """The way from a file to another one, with "/", as a link has it."""
+    try:
+        relative = os.path.relpath(other, os.path.dirname(output) or os.curdir)
+    except ValueError:  # on another drive of Windows
+        relative = os.path.basename(other)
+    return relative.replace(os.sep, "/")
+
+
 def _write_output(path: str, content: str) -> None:
     from .file_io import write_file_content
 
@@ -494,7 +503,7 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         siblings = [
             {
                 "module": other,
-                "file": os.path.basename(other_info["output"]),
+                "file": _path_between(info["output"], other_info["output"]),
                 "description": other_info["description"],
                 "tokens": other_info["tokens"],
             }

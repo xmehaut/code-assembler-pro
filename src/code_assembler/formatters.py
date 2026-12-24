@@ -6,6 +6,7 @@ structured Markdown, including the generation of a hidden metadata block
 for delta analysis.
 """
 import json
+import re
 import os
 from datetime import datetime
 from pathlib import Path
@@ -26,6 +27,18 @@ def _modification_date(path: str) -> str:
         return datetime.fromtimestamp(os.path.getmtime(path)).strftime("%Y-%m-%d %H:%M")
     except OSError:
         return ""
+
+
+# What JSON leaves as it is, and YAML reads otherwise: controls, line and
+# paragraph separators, byte order mark
+_NOT_IN_YAML_RE = re.compile("[\x7f-\x9f\u2028\u2029\ufeff]")
+
+
+def _yaml_text(text: str) -> str:
+    """A text in double quotes, that a YAML parser reads back as it is: `yes`,
+    `123` or `a: b` stay texts, and an emoji stays one character."""
+    return _NOT_IN_YAML_RE.sub(lambda found: f"\\u{ord(found.group()):04x}",
+                               json.dumps(text, ensure_ascii=False))
 
 
 class MarkdownFormatter:
@@ -223,10 +236,8 @@ class MarkdownFormatter:
         fields are rendered raw (no thousands separators) since this
         block is meant to be machine-parsed as YAML, not read as prose.
 
-        `description` is free text (CLI or JSON config); `json.dumps()`
-        produces a properly escaped double-quoted YAML scalar regardless
-        of quotes/backslashes/colons in the text, rather than hand-rolled
-        quoting. Omitted from the frontmatter entirely when not set — so
+        Every name and free text is written by `_yaml_text`. `description`
+        is omitted from the frontmatter entirely when not set — so
         a run that doesn't use it produces byte-for-byte the same
         frontmatter as before this field existed (§5, §12).
 
@@ -246,9 +257,9 @@ class MarkdownFormatter:
         if siblings:
             siblings_data = [
                 {
-                    "module": s["module"],
-                    "file": s["file"],
-                    "description_yaml": json.dumps(s.get("description") or ""),
+                    "module": _yaml_text(s["module"]),
+                    "file": _yaml_text(s["file"]),
+                    "description_yaml": _yaml_text(s.get("description") or ""),
                     "tokens": s["tokens"],
                 }
                 for s in siblings
@@ -259,9 +270,9 @@ class MarkdownFormatter:
             "now_iso": generated_at or datetime.now().isoformat(timespec="seconds"),
             "total_files": total_files,
             "estimated_tokens": estimated_tokens,
-            "description_yaml": json.dumps(description) if description else None,
-            "module": module,
-            "depends_on": depends_on or [],
+            "description_yaml": _yaml_text(description) if description else None,
+            "module": _yaml_text(module) if module else None,
+            "depends_on": [_yaml_text(name) for name in depends_on or []],
             "siblings": siblings_data,
         }
         return self.render("components/frontmatter.md.j2", data)
