@@ -36,6 +36,8 @@ LANGUAGE_MAP: Dict[str, str] = {
     ".mjs": "javascript",
     ".cjs": "javascript",
     ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
     ".tsx": "tsx",
     ".java": "java",
     ".kt": "kotlin",

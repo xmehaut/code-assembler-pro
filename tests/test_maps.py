@@ -269,12 +269,18 @@ class TestHeaders(unittest.TestCase):
         self.assertEqual(set(compressor.parsers), {"c"})
         self.assertEqual(out.getvalue(), "")
 
+    def test_mts_and_cts_are_typescript(self):
+        compressor = CodeCompressor([".py"])
+        for name in ("a.mts", "a.cts"):
+            with self.subTest(file=name):
+                self.assertEqual(compressor.map("x\n", name).whole, "needs tree-sitter and tree-sitter-typescript")
+
 
 # Without the parsers, the tests below are not collected: skipped, they would be
 # more than the one that CI allows. The "Code maps" job installs them and runs
 # this file.
 if all(map(importlib.util.find_spec, (
-        "tree_sitter", "tree_sitter_c", "tree_sitter_cpp"))):
+        "tree_sitter", "tree_sitter_c", "tree_sitter_cpp", "tree_sitter_c_sharp", "tree_sitter_typescript"))):
 
     class TestMapsWithParsers(unittest.TestCase):
 
@@ -316,6 +322,19 @@ if all(map(importlib.util.find_spec, (
                     result = self.map(source, name)
                     self.assertEqual(result.text, source.replace("{ return hidden(x); }", "{ /* ... */ }"))
                     self.assertFalse(result.partial)
+
+        def test_an_expression_cut_by_a_directive_stays(self):
+            """It was replaced with its `;`, or in part: no map (AUD-051)."""
+            kept = "    static H? F() =>\n#if NET\n        new H { P = null };\n#else\n        null;\n#endif\n"
+            result = self.map("class A {\n" + kept + "    static int G() => hidden();\n}\n", "a.cs")
+            self.assertEqual(result.text, "class A {\n" + kept + "    static int G() => default;\n}\n")
+            self.assertTrue(result.partial)
+
+        def test_mts_and_cts(self):
+            for name in ("a.mts", "a.cts"):
+                with self.subTest(file=name):
+                    result = self.map("export function f(x: number): number { return hidden(x); }\n", name)
+                    self.assertEqual(result.text, "export function f(x: number): number { /* ... */ }\n")
 
 
 if __name__ == "__main__":

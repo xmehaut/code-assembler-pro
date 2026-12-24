@@ -79,6 +79,8 @@ class Grammar:
     accessors: Dict[str, FrozenSet[str]] = field(default_factory=dict)
     # A definition without parameters is not a function: see `_has_parameters`
     needs_parameters: bool = False
+    # An `#if` may cut an expression in two: see `_is_cut`
+    may_be_cut: bool = False
 
     @property
     def pip_name(self) -> str:
@@ -119,7 +121,8 @@ GRAMMARS: Dict[str, Grammar] = {
         "anonymous_method_expression": "block",
         "property_declaration": "arrow_expression_clause",
         "indexer_declaration": "arrow_expression_clause",
-    }, expressions={"arrow_expression_clause": "default"}),  # a member: `int F() => 1`
+    }, expressions={"arrow_expression_clause": "default"},  # a member: `int F() => 1`
+        may_be_cut=True),
     "php": Grammar("tree_sitter_php", _with_body(
         "function_definition", "method_declaration", "anonymous_function",
         "anonymous_function_creation_expression", "arrow_function", "property_hook"),
@@ -490,6 +493,8 @@ def treesitter_functions(
                 and not _has_parameters(node)):
             left.append(node)
             body = None  # what it holds is not the body of a function
+        elif body is not None and grammar.may_be_cut and _is_cut(body):
+            left.append(node)
         elif body is not None:
             yield node, body
         if body is not node:
@@ -509,6 +514,22 @@ def _has_parameters(node: Any) -> bool:
                       or next((child for child in declarator.named_children
                                if child.type.endswith(("declarator", "operator_cast"))), None))
     return declarator is not None
+
+
+def _is_cut(body: Any) -> bool:
+    """
+    An expression with an `#if` in it: `=>`, `#if`, `a;`, `#else`, `b;`, `#endif`.
+    There is no saying which part is the body.
+    """
+    if body.children and body.children[-1].type == "}":
+        return False  # braces hold it all
+    nodes = [body]
+    while nodes:
+        node = nodes.pop()
+        if node.type.startswith("preproc"):
+            return True
+        nodes += node.children
+    return False
 
 
 def _errors(root: Any) -> int:
