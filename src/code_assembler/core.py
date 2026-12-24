@@ -75,7 +75,9 @@ class CodebaseAssembler:
         self.compressor = None
         if config.compress:
             from .compressor import CodeCompressor
-            self.compressor = CodeCompressor(config.extensions)
+            self.compressor = CodeCompressor(config.extensions, config.compress_level)
+        # {what the compression did not do: paths, for stderr}
+        self._not_compressed: Dict[str, List[str]] = {}
 
     def _walk_from(self, path: str) -> None:
         """
@@ -208,7 +210,7 @@ class CodebaseAssembler:
         """
         Process a single file and add its content to the buffer.
         Handles large files by truncating them if configured.
-        When compression is active, reduces content to signatures + docstrings.
+        When compression is active, reduces content to its map.
         """
         if (self.since_filter is not None
                 and os.path.abspath(self._path_from_here(file_path)) not in self.since_filter):
@@ -264,9 +266,15 @@ class CodebaseAssembler:
             self.stats.skip_file(key, f"read error: {e.strerror or type(e).__name__}")
             return False
 
-        # Compression injection — skipped for truncated files to avoid double-mangling
-        if self.compressor is not None and not is_truncated:
-            content = self.compressor.compress(content, file_path)
+        is_map = False
+        if self.compressor is not None and not self.compressor.is_data(content, file_path):
+            if is_truncated:  # half a function can't be parsed
+                self._report_compression(file_path, "too large: cut instead")
+            else:
+                compressed = self.compressor.map(content, file_path)
+                content = compressed.text
+                is_map = not compressed.whole
+                self._report_compression(file_path, compressed.whole, compressed.partial)
         is_whole = content == source.text and file_format.get("eol") != "mixed"
 
         line_count = count_lines(content)
@@ -285,10 +293,24 @@ class CodebaseAssembler:
         ))
 
         if self.config.show_progress and not is_truncated:
-            compress_tag = " [compressed]" if self.compressor else ""
+            compress_tag = " [compressed]" if is_map else ""
             print(f"  {EMOJI['success']} {Path(file_path).name} ({line_count:,} lines{compress_tag})")
 
         return True
+
+    def _report_compression(
+            self, file_path: str, whole: Optional[str], partial: bool = False) -> None:
+        """A file that `--compress` leaves whole must not pass for a map, nor a
+        body that is left for one that matters."""
+        if whole:
+            self.stats.whole_files.append(f"`{self._key(file_path)}`: {whole}")
+            what = f"Not compressed, {whole}"
+        elif partial:
+            self.stats.partial_files.append(f"`{self._key(file_path)}`")
+            what = "Compressed, but the parser did not understand everything in"
+        else:
+            return
+        self._not_compressed.setdefault(what, []).append(_display_path(file_path))
 
     def _report_doubt(self, file_path: str, source: SourceText) -> None:
         """
@@ -417,6 +439,9 @@ class CodebaseAssembler:
             raise ValueError(self._why_nothing())
         for path, reason in self._not_used.items():
             warn(f'"{path}" {reason}.')
+        for what, files in self._not_compressed.items():
+            more = f" and {len(files) - 10} more, named in the snapshot" if len(files) > 10 else ""
+            warn(f"{what}: {', '.join(files[:10])}{more}.")
 
         full_content = "".join(self.content_buffer)
         self.stats.total_chars = len(full_content)

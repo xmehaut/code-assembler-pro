@@ -92,6 +92,13 @@ class Package:
         text = self.assemble("a.js", JS_SOURCE, "--compress")
         assert "Comment." in text and "secret" not in text, text
 
+    def check_compress_all(self) -> None:
+        """With the last versions of the parsers: the extras don't fix them, and
+        a new grammar may give another name to its functions."""
+        self.install("[compress-all]")
+        self.run(self.python, str(ROOT / ".github" / "scripts" / "check_maps.py"), "--installed",
+                 str(ROOT / "tests" / "data" / "maps"))
+
 
 def main() -> int:
     wheel = Path(sys.argv[1]).resolve()
@@ -99,7 +106,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         package = Package(wheel, Path(directory))
         for check in (package.check_version, package.check_license, package.check_round_trip,
-                      package.check_compress, package.check_modules, package.check_compress_extra):
+                      package.check_compress, package.check_modules, package.check_compress_extra,
+                      package.check_compress_all):
             name = check.__name__.removeprefix("check_").replace("_", " ")
             try:
                 check()

@@ -194,8 +194,9 @@ python .github/scripts/check_package.py dist/code_assembler_pro-X.Y.Z-py3-none-a
 
 The script creates the environment and removes it. It checks `--version`,
 the `LICENSE` file, the round trip on this repository, `--compress` on Python without any extra,
-a `modules` config, then `--compress` on JavaScript with the `compress-js`
-extra. Every line must say `OK`. It fails if a template is not in the wheel
+a `modules` config, `--compress` on JavaScript with the `compress-js`
+extra, then the maps of every language with `compress-all`, and the last
+versions of the parsers. Every line must say `OK`. It fails if a template is not in the wheel
 (`package-data` in `pyproject.toml` only covers `templates/` and
 `templates/components/`) or if a dependency is not declared.
 

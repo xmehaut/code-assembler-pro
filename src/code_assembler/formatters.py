@@ -170,6 +170,8 @@ class MarkdownFormatter:
             "missing_paths": stats.missing_paths,
             "skipped_files": stats.skipped_files,
             "doubtful_files": stats.doubtful_files,
+            "whole_files": stats.whole_files,
+            "partial_files": stats.partial_files,
         }
         return self.render("components/stats_table.md.j2", data)
 

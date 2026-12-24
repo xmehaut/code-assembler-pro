@@ -44,7 +44,7 @@ class TestPythonASTCompression(unittest.TestCase):
         self.c = make_compressor([".py"])
 
     def _compress(self, source: str) -> str:
-        return self.c._compress_python_ast(source)
+        return self.c.compress(source, "a.py")
 
     # --- Basic function ---
 
@@ -80,16 +80,14 @@ class TestPythonASTCompression(unittest.TestCase):
         self.assertNotIn("x * 2", result)
 
     def test_function_only_docstring(self):
-        """A function whose body IS only a docstring should not add '...'."""
+        """It has a "..." too: giving it a body must not change its map."""
         source = (
             "def documented():\n"
             "    \"\"\"This function is abstract.\"\"\"\n"
         )
         result = self._compress(source)
         self.assertIn("This function is abstract.", result)
-        # No extra ... needed — body is only the docstring
-        lines = [l.strip() for l in result.splitlines() if l.strip()]
-        self.assertNotIn("...", lines)
+        self.assertEqual(result, self._compress(source + "    return 1\n"))
 
     def test_async_function(self):
         source = (

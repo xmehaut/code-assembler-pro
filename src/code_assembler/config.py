@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List, Optional, Dict
 
 from .constants import DEFAULT_EXCLUDE_PATTERNS, DEFAULT_MAX_FILE_SIZE_MB
+from .utils import warn
 
 
 @dataclass
@@ -29,10 +30,9 @@ class AssemblerConfig:
         truncation_limit_lines: Number of lines to keep if truncated
         show_progress: Whether to show progress information
         use_default_excludes: Whether to use default exclude patterns
-        compress: If True, reduces files to signatures + docstrings only
-        compress_level: Compression depth — "signatures" keeps function/class
-                        headers and docstrings; "docstrings_only" is reserved
-                        for a future stricter mode.
+        compress: If True, reduces files to maps: no function body
+        compress_level: "signatures" keeps the docstrings whole; "summaries",
+                        their first line only (Python).
         description: Optional free-text description embedded in the
                       frontmatter block. Omitted from the frontmatter entirely
                       when None — never written as an empty/null field, so a
@@ -58,7 +58,7 @@ class AssemblerConfig:
 
     # --- Compression (v4.5) ---
     compress: bool = False
-    compress_level: str = "signatures"  # "signatures" | "docstrings_only"
+    compress_level: str = "signatures"  # "signatures" | "summaries"
 
     # `exclude_patterns` without the default ones, which come with every project
     user_patterns: List[str] = field(init=False, default_factory=list)
@@ -71,10 +71,14 @@ class AssemblerConfig:
             raise ValueError("At least one extension must be specified")
 
         # Validate compress_level early so the error is clear
-        valid_levels = {"signatures", "docstrings_only"}
+        valid_levels = ("signatures", "summaries")
+        if self.compress_level == "docstrings_only":  # accepted until 4.8
+            warn('compress_level "docstrings_only" never did anything: "signatures" is used. '
+                 'For shorter docstrings, see "summaries".')
+            self.compress_level = "signatures"
         if self.compress_level not in valid_levels:
             raise ValueError(
-                f"compress_level must be one of {valid_levels}, "
+                f"compress_level must be one of {', '.join(valid_levels)}, "
                 f"got: '{self.compress_level}'"
             )
 
@@ -171,6 +175,8 @@ class CodebaseStats:
     max_depth: int = 0
     skipped_files: List[str] = field(default_factory=list)
     doubtful_files: List[str] = field(default_factory=list)
+    whole_files: List[str] = field(default_factory=list)  # that --compress left as they are
+    partial_files: List[str] = field(default_factory=list)  # where it may have left bodies
     missing_paths: List[str] = field(default_factory=list)
 
     def update_largest_file(self, path: str, size: int):
