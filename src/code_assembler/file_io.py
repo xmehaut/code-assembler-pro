@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import stat
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -289,8 +290,12 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
     Write a file beside itself, then put it in place: an error leaves the
     previous one as it was. It keeps its permissions, and a link stays a link.
 
-    Written directly, as `open` does, if it is not a regular file (/dev/stdout)
-    or if nothing can be created beside it. Raises OSError or UnicodeError.
+    Written directly, as `open` does, if it is not a regular file (/dev/stdout),
+    if nothing can be created beside it, or if it can't be replaced: a file
+    mounted alone in a container, or open elsewhere on Windows. If that fails
+    too, the file beside it is kept, and named in the error.
+
+    Raises OSError or UnicodeError.
     """
     target = os.path.realpath(path)
     try:
@@ -304,8 +309,7 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
     if not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
         temporary = _create_beside(target)
     if temporary is None:
-        with open(path, "w", encoding=encoding) as f:
-            f.write(content)
+        _write_in_place(path, content, encoding)
         return
 
     name, descriptor = temporary
@@ -314,11 +318,32 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
             f.write(content)
         if mode is not None:
             shutil.copymode(target, name)
-        os.replace(name, target)
     except BaseException:
-        if os.path.exists(name):
-            os.remove(name)
+        _remove(name)
         raise
+    try:
+        os.replace(name, target)
+    except OSError:
+        try:
+            _write_in_place(path, content, encoding)
+        except OSError as error:  # the previous file may be damaged, this one is whole
+            raise OSError(error.errno, f"{error.strerror or error}. The whole content "
+                                       f"is in {name}") from error
+        _remove(name)
+    except BaseException:
+        _remove(name)
+        raise
+
+
+def _write_in_place(path: str, content: str, encoding: str) -> None:
+    with open(path, "w", encoding=encoding) as f:
+        f.write(content)
+
+
+def _remove(name: str) -> None:
+    """A temporary file that is no longer needed. Failing to is not an error."""
+    with suppress(OSError):
+        os.remove(name)
 
 
 def _create_beside(target: str) -> Optional[Tuple[str, int]]:

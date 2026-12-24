@@ -4,6 +4,7 @@ previous one.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -211,9 +212,20 @@ class TestWritingBesideTheOutput(ProjectTestCase):
     def assert_nothing_left(self, *names):
         self.assertEqual(sorted(p.name for p in self.project.iterdir()), sorted(names))
 
+    @staticmethod
+    def disk_full():
+        """Fail to write the file beside the output, which is opened by its
+        descriptor."""
+        def opening(file, *args, **kwargs):
+            if isinstance(file, int):
+                os.close(file)
+                raise OSError("disk full")
+            return open(file, *args, **kwargs)
+        return patch.object(file_io, "open", opening, create=True)
+
     def test_an_error_leaves_the_previous_output(self):
         self.write("out.md", "previous\n")
-        with patch("os.replace", side_effect=OSError("disk full")):
+        with self.disk_full():
             with self.assertRaises(OSError):
                 write_whole("out.md", "new\n")
         with self.assertRaises(UnicodeError):
@@ -224,11 +236,43 @@ class TestWritingBesideTheOutput(ProjectTestCase):
     def test_an_assembly_that_fails_to_write_leaves_the_previous_output(self):
         self.write("a.py")
         self.write("codebase.md", "previous\n")
-        with patch.object(file_io.os, "replace", side_effect=OSError("disk full")):
+        with self.disk_full():
             with self.assertRaises(OSError):
                 self.assemble()
         self.assertEqual((self.project / "codebase.md").read_text(encoding="utf-8"), "previous\n")
         self.assert_nothing_left("a.py", "codebase.md")
+
+    def test_written_in_place_if_it_cant_be_replaced(self):
+        self.write("out.md", "previous\n")
+        with patch.object(file_io.os, "replace", side_effect=OSError("Device or resource busy")):
+            write_whole("out.md", "new\n")
+        self.assertEqual((self.project / "out.md").read_text(encoding="utf-8"), "new\n")
+        self.assert_nothing_left("out.md")
+
+    def test_the_whole_content_is_kept_if_neither_way_works(self):
+        self.write("out.md", "previous\n")
+        with patch.object(file_io.os, "replace", side_effect=OSError("busy")), \
+                patch.object(file_io, "_write_in_place", side_effect=OSError(28, "No space left")):
+            with self.assertRaises(OSError) as raised:
+                write_whole("out.md", "new\n")
+        self.assertIn("out.md.tmp", str(raised.exception))
+        self.assertEqual((self.project / "out.md.tmp").read_text(encoding="utf-8"), "new\n")
+
+    def test_a_file_mounted_alone_is_written(self):
+        """As `docker run -v $PWD/out.md:/work/out.md`. Mounting needs a right
+        that is not always there: nothing is checked then."""
+        self.write("out.md", "previous\n")
+        self.write("host.md", "previous\n")
+        mount = shutil.which("mount") if sys.platform == "linux" else None
+        if not mount or subprocess.run([mount, "--bind", "host.md", "out.md"],
+                                       capture_output=True).returncode:
+            return
+        try:
+            write_whole("out.md", "new\n")
+            self.assertEqual((self.project / "host.md").read_text(encoding="utf-8"), "new\n")
+            self.assert_nothing_left("host.md", "out.md")
+        finally:
+            subprocess.run(["umount", "out.md"], check=True)
 
     def test_a_file_already_named_tmp_is_not_touched(self):
         self.write("out.md.tmp", "mine\n")
