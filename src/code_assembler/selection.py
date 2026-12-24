@@ -9,7 +9,7 @@ keeps what it leaves aside, and why.
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, Iterator, List, Optional, Set
+from typing import Dict, Hashable, Iterable, Iterator, List, Optional, Set
 
 from .config import AssemblerConfig
 from .constants import README_FILENAMES
@@ -38,10 +38,13 @@ class SourceWalker:
         """`outputs` are the files being written, and `snapshot` the one given
         to `--since`: none of them is ever taken."""
         self.config = config
-        self._outputs = {self._real(path) for path in outputs if path}
-        self._snapshot = self._real(snapshot) if snapshot else None
+        self._outputs = {self._identity(path) for path in outputs if path}
+        self._outputs |= {self._real(path) for path in outputs if path}
+        self._snapshot = {self._identity(snapshot), self._real(snapshot)} if snapshot else set()
         self.outputs_met: List[str] = []    # keys of those the last walk left out
-        self._open: List[str] = []          # real paths of the directories being walked
+        self._met: Set[Hashable] = set()    # the same, as file and name
+        # The directories being walked, and those that hold them
+        self._holding: Set[Hashable] = set()
         self.left_out: Dict[str, str] = {}  # {key: reason}, met by the last walk
         self.missing: List[str] = []        # keys of the paths given that don't exist
         self.not_used: Dict[str, str] = {}  # {path given: why it is not used}
@@ -84,7 +87,7 @@ class SourceWalker:
         What was seen belongs to the call: the walk can be made again.
         """
         self._seen, self._excluded_names, self.left_out = set(), [], {}
-        self.outputs_met = []
+        self.outputs_met, self._met = [], set()
         for path in paths:
             self._walk_from(path)
             if os.path.isfile(path):
@@ -95,7 +98,8 @@ class SourceWalker:
                 # one: without it, the files directly in "examples" or "tests"
                 # showed at the top of the table of contents.
                 yield Found("directory", path, self.key(path), 0)
-                self._open = [self._real(path)]
+                self._holding = set()
+                self._enter(self._real(path))
                 yield from self._walk_directory(path, 1)
 
     def try_next_readme(self) -> None:
@@ -165,6 +169,30 @@ class SourceWalker:
     def _real(path: str) -> str:
         return os.path.normcase(os.path.realpath(path))
 
+    @classmethod
+    def _identity(cls, path: str) -> Hashable:
+        """
+        What two names of the same file or directory share: a file system may
+        ignore the case, as that of macOS, and a hard link is one more name.
+        The real path if there is no file, or no number for it (some network
+        drives).
+        """
+        try:
+            status = os.stat(path)
+        except (OSError, ValueError):
+            return cls._real(path)
+        return (status.st_dev, status.st_ino) if status.st_ino else cls._real(path)
+
+    def _enter(self, real: str) -> List[Hashable]:
+        """Add a directory being walked, with those that hold it. Returns what
+        was not there yet, to take out on the way back."""
+        added: List[Hashable] = []
+        while (identity := self._identity(real)) not in self._holding:
+            self._holding.add(identity)
+            added.append(identity)
+            real = os.path.dirname(real)
+        return added
+
     def _has_utf8_name(self, path: str) -> bool:
         """A snapshot is in UTF-8: it can't name a file whose name is not."""
         key = self.key(path)
@@ -176,24 +204,22 @@ class SourceWalker:
     def _can_be_taken(self, path: str) -> bool:
         """Not a file that the run is writing, or comparing with: it would hold
         itself, or show as added to its own delta."""
-        real = self._real(path)
-        if real in self._outputs:
+        names = {self._identity(path), self._real(path)}
+        if names & self._outputs:
             reason = "it is the file being written"
-        elif real == self._snapshot:
+        elif names & self._snapshot:
             reason = "it is the snapshot given to --since"
         else:
             return self._has_utf8_name(path)
         key = readable(self.key(path))
-        if key not in self.left_out:
+        # Once, though every name a README can have is tried. A hard link is
+        # another name; two files may differ by their case only.
+        met = (self._identity(path), key.casefold())
+        if met not in self._met:
+            self._met.add(met)
             self.left_out[key] = reason
             self.outputs_met.append(key)
         return False
-
-    def _leads_back(self, real: str) -> bool:
-        """Whether a directory is, or holds, one of those being walked: a link
-        to it would be followed for ever."""
-        holds = os.path.join(real, "")
-        return any(opened == real or opened.startswith(holds) for opened in self._open)
 
     def _excluded_by(self, path: str) -> Optional[str]:
         """
@@ -242,13 +268,13 @@ class SourceWalker:
                     if self._can_be_taken(str(item)) and self._is_new(str(item)):
                         yield Found("file", str(item), self.key(str(item)), depth)
                 elif item.is_dir() and self.config.recursive and self._has_utf8_name(str(item)):
-                    real = self._real(str(item))
-                    if self._leads_back(real):
+                    # It is, or holds, one being walked: it would be followed for ever
+                    if self._identity(str(item)) in self._holding:
                         self.left_out[self.key(str(item))] = "a link to a directory it is in"
                     elif self._is_new(str(item)):
-                        self._open.append(real)
+                        entered = self._enter(self._real(str(item)))
                         yield Found("directory", str(item), self.key(str(item)), depth)
                         yield from self._walk_directory(str(item), depth + 1)
-                        self._open.pop()
+                        self._holding.difference_update(entered)
         except PermissionError:
             self.left_out[self.key(str(current_path))] = "permission denied"

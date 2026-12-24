@@ -387,7 +387,8 @@ sends to an LLM what was meant to stay private.
 and says why (`_why_nothing`). An empty delta is a result.
 
 **A file that the run writes is never taken,** nor the snapshot of `--since`:
-`SourceWalker` compares real paths. A new output must be given to it. A link to
+`SourceWalker` compares the files, not only their names (`_identity`): macOS
+ignores the case. A new output must be given to it. A link to
 a directory that holds it is not opened, and a name that is not UTF-8 is left
 out: the three are in `left_out`, so under *Stats* and on stderr.
 

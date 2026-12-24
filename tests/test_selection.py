@@ -103,6 +103,58 @@ class TestFilesBeingWritten(ProjectTestCase):
         self.assertNotIn("written by the batch", one)
 
 
+class TestTheSameFileUnderAnotherName(ProjectTestCase):
+    """macOS ignores the case: `codebase.md` is also the file `Codebase.md`.
+    A hard link gives the same situation on any system."""
+
+    def another_name(self, name, other):
+        try:
+            os.link(self.project / name, self.project / other)
+        except FileExistsError:
+            pass  # this file system ignores the case: it has the name already
+
+    def test_the_output_is_known_under_its_other_names(self):
+        self.write("a.py")
+        self.write("Codebase.md", "previous\n")
+        self.another_name("Codebase.md", "other.md")
+        document, _ = self.assemble(output="Codebase.md")
+        self.assertNotIn("previous", document.split("\n---\n", 1)[1])
+
+    def test_so_is_the_snapshot_of_since(self):
+        source = self.write("a.py")
+        self.assemble(output="base.md")
+        self.another_name("base.md", "other.md")
+        source.write_text("x = 2\n", encoding="utf-8")
+        document, _ = self.assemble(since="base.md", output="delta.md")
+        self.assertIn("`other.md`: it is the snapshot given to --since", document)
+        self.assertNotIn("Added (", document)
+
+    def test_a_readme_is_named_once_whatever_the_case(self):
+        self.write("a.py")
+        self.write("README.md", "previous\n")
+        self.another_name("README.md", "readme.md")
+        document, err = self.assemble(extensions=[".py"], output="README.md")
+        self.assertNotIn("previous", document)
+        self.assertEqual(err.count("it is the file being written"), 1)
+
+    def test_a_link_to_a_directory_written_in_another_case(self):
+        """`src/loop -> ../SRC` leads back where the file system ignores the case."""
+        self.write("src/a.py")
+        make_directory_link(self.project / "src/loop", "../SRC")
+        real_stat = os.stat
+
+        def ignoring_the_case(path, *args, **kwargs):
+            # Linux: the link leads nowhere, so say what macOS would
+            if isinstance(path, (str, os.PathLike)) and os.path.basename(path) in ("loop", "SRC"):
+                path = self.project / "src"
+            return real_stat(path, *args, **kwargs)
+
+        with patch("os.stat", ignoring_the_case):
+            document, _ = self.assemble()
+        self.assertEqual(document.count("x = 1"), 1)
+        self.assertIn("a link to a directory it is in", document)
+
+
 class TestLinksThatLeadBack(ProjectTestCase):
     def test_a_link_to_a_directory_it_is_in_is_not_followed(self):
         self.write("src/a.py")
