@@ -423,10 +423,13 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         {"succeeded": {module_name: output_path, ...},
          "failed":    {module_name: error_message, ...}}
     """
-    from .config import resolve_module_configs
+    from .config import check_config, check_values, resolve_module_configs
     from .formatters import MarkdownFormatter
 
+    config_data = check_config(config_data)
     resolved = resolve_module_configs(config_data)  # raises on any static error
+    for name, module_config in resolved.items():
+        check_values(name, module_config)
 
     succeeded: Dict[str, str] = {}
     failed: Dict[str, str] = {}
@@ -540,12 +543,8 @@ def assemble_from_config(
     with open(config_file, 'r', encoding='utf-8') as f:
         config_data = json.load(f)
 
-    # Normalise output key
-    if 'output_file' in config_data and 'output' not in config_data:
-        config_data['output'] = config_data.pop('output_file')
-    elif 'output_file' in config_data:
-        config_data.pop('output_file')
-
+    from .config import check_config
+    config_data = check_config(config_data)
     if "modules" in config_data:
         # §11: delta mode is not meaningful across a batch of N independent
         # snapshots — refuse explicitly rather than guessing which module

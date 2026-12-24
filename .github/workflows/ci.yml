@@ -70,8 +70,8 @@ jobs:
         run: uv sync --locked --extra dev --extra compress-all --python ${{ matrix.python }}
 
       # Some of these tests only exist where the parsers are installed
-      - name: Tests of the maps
-        run: uv run --no-sync pytest tests/test_maps.py
+      - name: Tests, with every parser
+        run: uv run --no-sync pytest tests/
 
       # About a minute: every function of the standard library, six times
       - name: Maps of the standard library, and of a sample per language

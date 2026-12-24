@@ -225,7 +225,7 @@ class TestAssembleModulesBatch(unittest.TestCase):
             ("absolute path", {}, {"output": str(self.root / "same.md")}, {"output": "same.md"}, "same.md"),
             ("case only", {}, {"output": "same.md"}, {"output": "Same.md"}, "Same.md"),
             ("derived name", {}, {"output": "codebase_core.md"}, {}, "codebase_core.md"),
-            ("root output_file", {"output_file": "same.md"}, {}, {}, "same.md"),
+            ("output_file of a module", {}, {"output_file": "same.md"}, {"output": "same.md"}, "same.md"),
         ):
             with self.subTest(case=case):
                 with self.assertRaises(ValueError) as error:

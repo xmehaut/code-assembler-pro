@@ -363,7 +363,7 @@ Only `paths` and `extensions` are required — every other key falls back to the
 | `paths` | *(required)* | At least one path |
 | `extensions` | *(required)* | At least one; exact filenames like `Dockerfile`/`Makefile` are auto-detected (capitalized, no leading dot) |
 | `exclude_patterns` | `[]` | Added to the defaults, not a replacement — see `use_default_excludes` |
-| `output` | `"codebase.md"` | ⚠️ the JSON key is `output`, not `output_file` (the internal config field's name) |
+| `output` | `"codebase.md"` | `output_file` is another name for it |
 | `description` | *(none)* | Free text embedded in the frontmatter. Omitted entirely from the frontmatter when not set — not written as `null`/`""` |
 | `recursive` | `true` | |
 | `include_readmes` | `true` | |
