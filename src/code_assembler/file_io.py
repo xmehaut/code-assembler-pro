@@ -306,7 +306,9 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
     # A file that can't be written must not be replaced either
     read_only = mode is not None and not os.access(path, os.W_OK)
     temporary = None
-    if not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
+    # "out/" names a directory: `realpath` would make a file "out" of it
+    directory = path.endswith(("/", os.sep))
+    if not directory and not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
         temporary = _create_beside(target)
     if temporary is None:
         _write_in_place(path, content, encoding)

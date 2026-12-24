@@ -288,6 +288,11 @@ class TestWritingBesideTheOutput(ProjectTestCase):
         finally:
             subprocess.run(["umount", "out.md"], check=True)
 
+    def test_an_output_that_ends_with_a_slash_is_not_a_file(self):
+        with self.assertRaises(OSError):
+            write_whole("out/", "new\n")
+        self.assert_nothing_left()
+
     def test_a_file_already_named_tmp_is_not_touched(self):
         self.write("out.md.tmp", "mine\n")
         write_whole("out.md", "new\n")
