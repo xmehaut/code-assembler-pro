@@ -54,6 +54,11 @@ class TestPythonMap(unittest.TestCase):
                 with self.subTest(case=name, line_end=line_end):
                     self.assertEqual(self.map(source.replace("\n", line_end)), expected.replace("\n", line_end))
 
+    def test_the_first_line_of_an_indented_title(self):
+        """As in turtledemo/sorting_animate.py: the spaces stayed."""
+        source = 'def f():\n    """\n             title.py\n\n    More.\n    """\n'
+        self.assertIn('"""title.py ..."""', self.map(source, "summaries"))
+
     def test_functions_are_found_everywhere(self):
         blocks = ["if a:", "elif a:", "else:", "try:", "except E:", "finally:", "with a:", "for i in a:",
                   "while a:", "class C:", "match a:\n    case 1:"]

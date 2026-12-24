@@ -452,7 +452,7 @@ def _summary(docstring: str) -> Optional[str]:
     first, _, rest = inspect.cleandoc(docstring).partition("\n")
     if not rest.strip():
         return None
-    text = first.rstrip() + " ..."
+    text = first.strip() + " ..."
     if not text.isprintable():
         return repr(text)
     return '"""' + text.replace("\\", "\\\\").replace('"""', '\\"\\"\\"') + '"""'
