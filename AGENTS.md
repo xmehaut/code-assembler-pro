@@ -108,6 +108,9 @@ offers, without the bodies of the functions; open a file before you change it or
 under `maps_only` in `_context/MANIFEST.json` are only in the maps: don't guess their bodies. Give changes back as
 `_START_HERE.md` says, with a patch made by `git`.
 
+If you change this: some models don't open `_START_HERE.md` on their own, so the screen and the README give the user a
+sentence that sends them to it.
+
 ## Describing what a file contains
 
 Two optional fields, useful when you're the one generating a snapshot

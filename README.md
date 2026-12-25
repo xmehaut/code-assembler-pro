@@ -157,7 +157,9 @@ code-assembler .venv/lib/some_dep/ --ext py --compress --output dep_skeleton.md
 code-assembler . --ext py md --zip
 ```
 
-writes `codebase.zip`, to upload to an LLM that can open files and run commands. It holds:
+With the archive, tell the model: `Read _START_HERE.md first, and follow it.` Some models don't open that file on their own.
+
+The command writes `codebase.zip`, to upload to an LLM that can open files and run commands. It holds:
 
 - your files, byte for byte, with nothing to parse on the way;
 - `_START_HERE.md`: what to read first, and how to give changes back as a patch;
@@ -183,6 +185,8 @@ git apply --directory=path/to/subdirectory changes.patch
 ```
 
 For the lines of a file with CRLF line endings, `git apply` warns of `trailing whitespace`. It changes nothing.
+
+**If the model gives back files, or an archive, instead of a patch,** don't copy `_context/` nor `_START_HERE.md` into your project, and look at `git diff` before you commit: a file in which every line changed has lost its line endings.
 
 With `--compress`, a file of code that has a map is **only** in its map: the model knows what exists, not how it works.
 Documents, data and the code without a map are still there whole, and the screen names the latter.
