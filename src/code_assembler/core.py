@@ -16,6 +16,7 @@ from .analyzers import ArchitectureAnalyzer
 from .config import AssemblerConfig, FileEntry, CodebaseStats
 from .constants import EMOJI
 from .file_io import (
+    check_output,
     SourceText, UnrestorableSourceError, decode_source, describe_doubt, read_context,
     read_source_head,
 )
@@ -375,6 +376,7 @@ def _assembler_for(
 
 def _assemble_to_file(assembler: CodebaseAssembler) -> str:
     config = assembler.config
+    check_output(config.output_file)
     content = assembler.assemble()
     _write_output(config.output_file, content)
     if config.show_progress:
@@ -447,6 +449,10 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
     resolved = resolve_module_configs(config_data)  # raises on any static error
     for name, module_config in resolved.items():
         check_values(name, module_config)
+        try:
+            check_output(module_config["output"])
+        except ValueError as error:
+            raise ValueError(f'Module "{name}": {error}') from error
 
     succeeded: Dict[str, str] = {}
     failed: Dict[str, str] = {}

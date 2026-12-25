@@ -285,6 +285,13 @@ def write_file_content(file_path: str, content: str, encoding: str = 'utf-8') ->
         return False
 
 
+def check_output(path: str) -> None:
+    """Raise ValueError if `path` can't be a file: empty, "out/", ".", a
+    directory. To be called before assembling, by who is going to write."""
+    if not os.path.basename(path) or os.path.isdir(path):
+        raise ValueError(f'the output must be a file, got: "{path}"')
+
+
 def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
     """
     Write a file beside itself, then put it in place: an error leaves the
@@ -306,9 +313,10 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
     # A file that can't be written must not be replaced either
     read_only = mode is not None and not os.access(path, os.W_OK)
     temporary = None
-    # "out/" names a directory: `realpath` would make a file "out" of it
-    directory = path.endswith(("/", os.sep))
-    if not directory and not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
+    # Nothing beside a path without a name: `realpath` would make a file
+    # "out" of "out/", and one next to the current directory of ""
+    named = bool(os.path.basename(path))
+    if named and not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
         temporary = _create_beside(target)
     if temporary is None:
         _write_in_place(path, content, encoding)

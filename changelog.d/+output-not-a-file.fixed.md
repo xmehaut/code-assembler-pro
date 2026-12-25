@@ -1,0 +1,1 @@
+An output that can't be a file (empty, `out/`, `.`, a directory) is refused before anything is assembled, and in a batch before the first module is written. `-o ""` left the snapshot in a `.tmp` file next to the current directory.
