@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .config import AssemblerConfig
 from .file_io import SourceText, UnrestorableSourceError, decode_source
@@ -55,18 +55,24 @@ class Sources:
     root: str                                 # real path of the directory the names start from
     climb: int                                # how many `../` were taken off the keys
     unused_patterns: Dict[str, List[str]]     # {module: patterns that excluded nothing}
+    not_used: Dict[str, Set[str]]             # {module: paths given that are missing or excluded}
 
     def name_of(self, path: str) -> str:
         """The name of a path given by the user."""
         return "/".join(file_key(path_from_here(path)).split("/")[self.climb:]) or "."
 
 
-def _read(config: AssemblerConfig, walker: SourceWalker) -> Tuple[List[Source], Dict[str, str]]:
-    """The files of one config, and those left out."""
+def _read(config: AssemblerConfig,
+          walker: SourceWalker) -> Tuple[List[Source], Set[str], Dict[str, str]]:
+    """The files of one config, the keys of those that were asked for (not only
+    shown as context), and those left out."""
     files: Dict[str, Source] = {}
+    asked: Set[str] = set()
     left_out: Dict[str, str] = {}
     for found in walker.walk(walker.paths()):
         # A README may be met twice: shown as context, then as a file
+        if found.kind == "file":
+            asked.add(found.key)
         if found.kind == "directory" or found.key in files:
             continue
         try:
@@ -85,7 +91,7 @@ def _read(config: AssemblerConfig, walker: SourceWalker) -> Tuple[List[Source], 
     # What the walk could not take, but for the files being written
     left_out.update({key: reason for key, reason in walker.left_out.items()
                      if key not in walker.outputs_met})
-    return list(files.values()), left_out
+    return list(files.values()), asked & set(files), left_out
 
 
 def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (),
@@ -101,14 +107,16 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
     outputs = list(outputs)
     files: Dict[str, Source] = {}
     left_out: Dict[str, str] = {}
+    asked_for: Set[str] = set()
     unused: Dict[str, List[str]] = {}
+    not_used: Dict[str, Set[str]] = {}
     for module, config in configs.items():
         walker = SourceWalker(config, outputs)
-        found, dropped = _read(config, walker)
+        found, asked, dropped = _read(config, walker)
         prefix = f'module "{module}": ' if module else ""
         if module and walker.missing:  # as MODULES_SPEC §10 has it
             raise ValueError(f"{prefix}path(s) not found: {', '.join(walker.missing)}")
-        if not found:
+        if not asked:  # a README shown as context goes with files, it is not one
             raise ValueError(prefix + walker.why_nothing(
                 (f"`{key}`: {why}" for key, why in dropped.items()), writes))
         # On the screen only: such a path may be outside the project
@@ -123,7 +131,9 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
                 known.level = None if None in levels else min(levels)  # "signatures" over "summaries"
             known.modules.append(module)
         left_out.update(dropped)
+        asked_for |= asked
         unused[module] = walker.unused_patterns()
+        not_used[module] = set(walker.not_used)
 
     left_out = {key: reason for key, reason in left_out.items() if key not in files}
     names = without_common_climb(files, added=left_out)
@@ -137,7 +147,7 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
             left_out[key] = f"refused: {refused}"
             del files[key]
     warn_grouped("Left out", left_out)
-    if not files:
+    if not asked_for & set(files):
         nothing = ", so nothing was written" if writes else ""
         raise ValueError(f"No file to assemble{nothing}: every name is refused")
 
@@ -150,7 +160,7 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
     return Sources(
         files=sorted(files.values(), key=lambda source: source.name.encode("utf-8")),
         left_out={names[key]: reason for key, reason in sorted(left_out.items())},
-        root=root, climb=climb, unused_patterns=unused)
+        root=root, climb=climb, unused_patterns=unused, not_used=not_used)
 
 
 def _apart(name: str, why: str) -> str:

@@ -18,7 +18,7 @@ import stat
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, IO, Iterator, List, Optional, Tuple, Union
 
 import chardet
 
@@ -285,7 +285,24 @@ def write_file_content(file_path: str, content: str, encoding: str = 'utf-8') ->
         return False
 
 
-def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
+def check_output(path: str) -> None:
+    """Raise ValueError if `path` can't be a file: empty, "out/", ".", a
+    directory. To be called before assembling, by who is going to write."""
+    if not os.path.basename(path) or os.path.isdir(path):
+        raise ValueError(f'the output must be a file, got: "{path}"')
+
+
+def is_archive(path: str) -> bool:
+    """Whether a file is a zip file, or is named as one."""
+    if not os.path.isfile(path):
+        return False
+    if path.lower().endswith(".zip"):
+        return True
+    with open(path, "rb") as f:
+        return f.read(4) == b"PK\x03\x04"
+
+
+def write_whole(path: str, content: Union[str, bytes], encoding: str = "utf-8") -> None:
     """
     Write a file beside itself, then put it in place: an error leaves the
     previous one as it was. It keeps its permissions, and a link stays a link.
@@ -306,9 +323,10 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
     # A file that can't be written must not be replaced either
     read_only = mode is not None and not os.access(path, os.W_OK)
     temporary = None
-    # "out/" names a directory: `realpath` would make a file "out" of it
-    directory = path.endswith(("/", os.sep))
-    if not directory and not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
+    # Nothing beside a path without a name: `realpath` would make a file
+    # "out" of "out/", and one next to the current directory of ""
+    named = bool(os.path.basename(path))
+    if named and not stream and not read_only and (mode is None or stat.S_ISREG(mode)):
         temporary = _create_beside(target)
     if temporary is None:
         _write_in_place(path, content, encoding)
@@ -316,7 +334,7 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
 
     name, descriptor = temporary
     try:
-        with open(descriptor, "w", encoding=encoding) as f:
+        with _open_for(descriptor, content, encoding) as f:
             f.write(content)
         if mode is not None:
             shutil.copymode(target, name)
@@ -337,8 +355,15 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
         raise
 
 
-def _write_in_place(path: str, content: str, encoding: str) -> None:
-    with open(path, "w", encoding=encoding) as f:
+def _open_for(file: Union[str, int], content: Union[str, bytes], encoding: str) -> IO:
+    """`file` open to write `content`: text with `encoding`, bytes as they are."""
+    if isinstance(content, bytes):
+        return open(file, "wb")
+    return open(file, "w", encoding=encoding)
+
+
+def _write_in_place(path: str, content: Union[str, bytes], encoding: str) -> None:
+    with _open_for(path, content, encoding) as f:
         f.write(content)
 
 

@@ -25,7 +25,9 @@ else is in [Non-goals](#-non-goals).
 
 ## 1. 🧭 Next, 4.9.0: code maps, and a zip to carry them
 
-**Maps that can be trusted** (done on `main`, not released yet). In 4.8.0,
+*All of it is on `main`; not released yet.*
+
+**Maps that can be trusted.** In 4.8.0,
 `--compress` loses some signatures and whole C++ classes, keeps some bodies, and
 leaves TypeScript, PHP and several other languages whole. A map with a missing
 signature is worse than no map: the agent concludes that the function doesn't
@@ -36,7 +38,7 @@ real code for Python, on test files for each other language.
 
 - the files, byte for byte, with nothing to parse on the way;
 - `_START_HERE.md`: what to read first, and how to give changes back as a patch;
-- `_context/INDEX.md`: every file with its size in tokens, and what was left out;
+- `_context/INDEX.md`: the directories with their size in tokens, and what was left out;
 - `_context/maps/`: one map per directory, so that it opens only the ones it needs;
 - `_context/MANIFEST.json`: hashes, source commit, tool versions.
 
@@ -190,12 +192,10 @@ Small enough for any release:
 - **Paths are relative to the working directory**, not to the assembled root (3.2).
   Run from elsewhere, a snapshot has paths like `../../Users/me/project/a.py`.
   `--rebuild` and `--since` cope with them, but the snapshot changes with the
-  directory it was made from.
-- **The output file is assembled into the next snapshot** when it lies in the
-  assembled directory and its extension is asked for. Until 4.9: `--exclude
-  codebase.md`.
-- **A symbolic link to a parent directory is followed**, and the same files are
-  assembled many times (4.9.0).
+  directory it was made from. `--zip` removes the leading `../`.
+- **A patch from a `--zip` archive made in a subdirectory of a Git repository**
+  must be applied with `git apply --directory=`, which the screen gives: without
+  it, Git skips it without an error.
 
 ---
 

@@ -3,7 +3,7 @@
 What a program, or a person, needs to read a snapshot made by code-assembler 4.8 or later, without code-assembler.
 
 Sections 1 to 3 are enough to get the files back from a snapshot that nobody has modified. Section 4 is about snapshots
-that an AI, or someone, has edited.
+that an AI, or someone, has edited, and section 5 about the archive of `--zip`, which holds the files as they are.
 
 ## 1. What a snapshot is for
 
@@ -22,6 +22,9 @@ All have the same layout.
 
 The document is UTF-8, with LF line endings. A tool may have converted them (Git, an editor): convert CRLF and CR to LF
 before reading. The line endings of the source files are recorded in the metadata, not in the text.
+
+**Only LF ends a line.** U+2028, U+2029, U+0085, form feed and the like are content: don't split the document with a
+function that knows them as line breaks.
 
 In this order:
 
@@ -55,6 +58,16 @@ print("hello")
   (after spaces or tabs). So the first line made of exactly the same fence ends the block.
 - The content is everything between the opening line and the line break that precedes the closing fence. A file that
   ends with a line break therefore shows a blank line before the closing fence.
+
+Two cases, with the fences written `~~~` here so that they can be shown:
+
+| File | Block, between the opening and the closing fence |
+|---|---|
+| Empty | one empty line |
+| `x = 1`, without a final line break | the line `x = 1`, and nothing else |
+
+A key that holds a backtick or a line break can't be read back from its heading: don't look for it, and say that the
+file is not given back. The assembly names such a file.
 
 A directory has a heading of the same shape, whose name ends with `/`, and no block.
 
@@ -90,6 +103,8 @@ The document ends with a comment that tells whoever edits it to copy the block u
 -->
 ```
 
+The block is exactly: `<!-- CODE_ASSEMBLER_METADATA`, a line break, the JSON object, a line break, `-->`.
+
 The words `CODE_ASSEMBLER_METADATA` may also appear in the files themselves. To find the block, try each occurrence from
 the **end** of the document: it is the first one followed by a JSON object that has a `files` object.
 
@@ -98,11 +113,13 @@ the **end** of the document: it is the first one followed by a JSON object that 
 | `version` | the version that wrote the snapshot |
 | `generated_at` | local date and time of the assembly |
 | `files` | `{key: modification date, to the minute}`, or `""` if unknown. **The list of the files.** |
-| `hashes` | `{key: "sha256:<hex>"}`, of the bytes of the source file |
+| `hashes` | `{key: "sha256:<hex>"}`, of the bytes of the source file. Every key of `files` has one |
 | `formats` | `{key: format}`, only for the files that are not UTF-8 with LF line endings |
 | `quoted` | optional. Keys of the file headings that are examples inside a README, with repetitions |
 | `copies` | optional. `{key: number of blocks that hold its content}`, when it is not one |
 | `blocks` | optional. Space-separated digests of the code blocks that belong to no file (see §4) |
+| `partial` | optional. `{key: "map" or "cut"}`: the block is not all of the file, only its signatures and docstrings (`--compress`) or its first lines. Take any other value as `"cut"` |
+| `deleted` | optional, in a delta. Sorted keys of the files of the previous snapshot that are gone |
 | `check` | hash of the rest of the block |
 
 `check` is `sha256:` followed by the SHA-256 of the block without `check`, written as JSON with its keys sorted at every
@@ -123,7 +140,8 @@ The text of a block is the file with its line endings turned into LF. The entry 
 ## 3. Reading an unmodified snapshot
 
 1. Read the document as UTF-8 and convert CRLF and CR to LF.
-2. Find the metadata block (§2.4). The files to get are the keys of `files`. Ignore everything from the block on.
+2. Find the metadata block (§2.4). The files to get are the keys of `files`, but for those of `partial`: their bytes
+   are not in the snapshot. Ignore everything from the guard line on.
 3. For each key, look for the headings that hold it: lines made of one or more `#`, a space, the key in backticks, and
    nothing else. Keep those followed, after at most one blank line, by a line of three or more backticks, possibly with
    a language.
@@ -137,7 +155,7 @@ The text of a block is the file with its line endings turned into LF. The entry 
 6. **Keep the candidate whose bytes have the SHA-256 of `hashes`.** This is what tells the file from an example of it in
    a README or in another document.
 
-No candidate has the hash when the file was compressed or cut, had mixed line endings, or was edited. Its bytes can't be
+No candidate has the hash when the file had mixed line endings or was edited. Its bytes can't be
 had from this snapshot: say so, and don't write a candidate as if it were the file. `--rebuild` writes such a file from
 the structure of the document, and reports it.
 
@@ -152,6 +170,7 @@ An edited snapshot can't be checked by hash, so only its structure is left. `--r
   end of the block is not clear (a code block added inside it without a longer fence);
 - writes a **new file**, given as a heading and a block with a path that is not in `files` or `quoted`, without ever
   replacing another file of the output directory;
+- doesn't write a file of `partial`, even if its block was edited, and names it;
 - reports a file of `files` that has no block any more, and never deletes anything;
 - reports the code blocks and headings that belong to no file and were not there at the assembly, using `blocks`. An LLM
   may have added a file with the wrong heading;
@@ -159,14 +178,37 @@ An edited snapshot can't be checked by hash, so only its structure is left. `--r
 - reads fences hidden by an invisible character (zero-width space and the like), which some LLMs write to nest blocks;
 - compares `check`, and the `files` count of the frontmatter, with what it finds.
 
-It exits with code 1 when a file of the snapshot is missing, a new file is not written, a block is not used, a file was
+It exits with code 1 when a file of the snapshot is missing or partial, a new file is not written, a block is not used, a file was
 found outside the snapshot, a file has fewer copies than at the assembly, or the metadata block was changed. A modified
 file is listed, and is not an error.
 
 Snapshots made by 4.7 or earlier have no `formats`: their fences are always three backticks, their files are written
 with the line endings of the system, and new files are not looked for.
 
-## 5. What may change, and how a reader knows
+## 5. The archive of `--zip`
+
+A zip file, entries not compressed, dated 1980-01-01, in this order: `_START_HERE.md`, `_context/INDEX.md`,
+`_context/MANIFEST.json`, the maps (`_context/maps.md` for the root, `_context/maps/<directory>.md`), then the files,
+sorted by the UTF-8 bytes of their names. A file has its name relative to the directory the paths have in common with
+the one the tool was run from, with `/`, and its bytes are those of the disk.
+
+`_context/MANIFEST.json` is UTF-8 JSON:
+
+| Key | Content |
+|---|---|
+| `format` | `1`. It grows if a key changes its meaning or goes away: then don't guess |
+| `generator`, `version`, `python`, `chardet`, `parsers` | what made the archive; `parsers` holds those that made a map |
+| `source_commit`, `dirty` | the Git commit of the files; `dirty: true` if one of them is not as in it (line endings aside). Absent outside Git |
+| `options` | `extensions`, `recursive`, `include_readmes`, `use_default_excludes`, `max_file_size_mb`, and `compress`, `compress_level` if compressed. Absent with modules |
+| `modules` | with a `modules` config: `{name: {description, depends_on, paths, options}}` |
+| `files` | `{name: entry}`: exactly the files of the archive |
+| `maps_only` | the same, for the files that are only in a map (`--compress`). Absent if none |
+| `left_out` | `{name: reason}` |
+
+An entry has `sha256` (hexadecimal, of the bytes) and `bytes`; then only what applies: `eol` and `encoding` (as in
+`formats`), `no_map` (the reason), `partial_map`, `modules`.
+
+## 6. What may change, and how a reader knows
 
 - `generator_version` in the frontmatter and `version` in the metadata say which version wrote the snapshot.
 - The guard line and the `rebuild` command name the oldest version able to rebuild it, currently 4.8. It is raised only

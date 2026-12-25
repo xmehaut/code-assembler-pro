@@ -122,7 +122,7 @@ class TestCliShowExcludes(unittest.TestCase):
             paths=[], extensions=None, output="codebase.md",
             exclude_patterns=None, recursive=True, include_readmes=True,
             use_default_excludes=True, max_size=10.0, since=None,
-            clip=False, save_config=None, compress=False,
+            clip=False, save_config=None, compress=False, zip=False,
             compress_level="signatures",
                 description=None,
     )
@@ -148,7 +148,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
             paths=[], extensions=None, output="codebase.md",
             exclude_patterns=None, recursive=True, include_readmes=True,
             use_default_excludes=True, max_size=10.0, since=None,
-            clip=False, save_config=None, compress=False,
+            clip=False, save_config=None, compress=False, zip=False,
             compress_level="signatures",
                 description=None,
     )
@@ -179,7 +179,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
             paths=[], extensions=None, output="codebase.md",
             exclude_patterns=None, recursive=True, include_readmes=True,
             use_default_excludes=True, max_size=10.0, since=None,
-            clip=False, save_config=None, compress=False,
+            clip=False, save_config=None, compress=False, zip=False,
             compress_level="signatures",
                 description=None,
     )
@@ -190,6 +190,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
         mock_rebuilder.unused = []
         mock_rebuilder.outside = []
         mock_rebuilder.altered = False
+        mock_rebuilder.partial = []
         mock_rebuilder.new_not_written = 0
         mock_rebuilder.fewer = []
 
@@ -1472,8 +1473,10 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
         """
         cited = self._cited_documents()
         self.assertIn("docs/MODULES_SPEC.md", cited)  # the check does see the case
+        # Entries of the archive made by --zip, not documents of the repository
+        of_the_archive = {"_START_HERE.md", "_context/INDEX.md", "INDEX.md"}
         missing = {ref: sorted(set(where)) for ref, where in cited.items()
-                   if not (self.ROOT / ref).is_file()}
+                   if not (self.ROOT / ref).is_file() and ref not in of_the_archive}
         self.assertEqual(missing, {}, "cited but not in the repository")
 
     def test_the_links_of_the_readme_work_on_pypi(self):

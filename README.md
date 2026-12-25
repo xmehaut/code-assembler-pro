@@ -17,14 +17,19 @@ rebuilds the files from the document the LLM gives back. A file nobody modified 
 - **You want to show a library without its details:** `--compress` leaves the bodies of the functions out.
 - **A program needs a repository as text:** a nightly job, a knowledge base.
 
+**When your LLM can open an archive** and run commands, give it a [`--zip`](https://github.com/xmehaut/code-assembler-pro#an-archive-for-an-llm-that-opens-files)
+instead: the files as they are, with an index and code maps.
+
 **When you don't need it:** an agent that already works in your repository, such as Claude Code or Cursor, lists,
-searches and reads the files by itself. Code maps made for agents are planned for 4.9
+searches and reads the files by itself. Code maps can still save it some reading: see
+[*Programmatic API*](https://github.com/xmehaut/code-assembler-pro#-programmatic-api)
 ([roadmap](https://github.com/xmehaut/code-assembler-pro/blob/main/ROADMAP.md)).
 
 ## ✨ What it does
 
 - **Assemble:** every file with its path, a table of contents, the size in tokens, and the files it could not read.
 - **Rebuild (`--rebuild`):** the files modified or added by the LLM, and the others intact. It says what is missing.
+- **Make an archive (`--zip`)** for an LLM that opens files: your files byte for byte, an index and code maps.
 - **Send only what changed (`--since`)** since a previous document.
 - **Compress (`--compress`):** everything but the bodies of the functions. Python needs nothing more to install. Other
   languages need an extra: see *Compression Mode* below.
@@ -84,9 +89,9 @@ pip install -e ".[dev]"   # adds pytest, pyyaml and towncrier
 ### 1. Assemble & Copy (The "One-Shot" Workflow)
 Consolidate your code and copy it directly to your clipboard:
 ```bash
-code-assembler . --ext py md --exclude codebase.md --clip
+code-assembler . --ext py md --clip
 ```
-`--exclude codebase.md` keeps the previous snapshot out of the next one. The first time, there is none yet, and a warning says so. If you assemble `.md` files and keep snapshots and deltas, write them in a folder of their own and exclude it, so that none ends up in the next one: `code-assembler . --ext py md --exclude snapshots --output snapshots/delta.md --since snapshots/codebase.md`. The folder must exist.
+The file being written and the snapshot of `--since` are never assembled. If you assemble `.md` files and keep several snapshots and deltas, write them in a folder of their own and exclude it, so that none ends up in the next one: `code-assembler . --ext py md --exclude snapshots --output snapshots/delta.md --since snapshots/codebase.md`. The folder must exist.
 
 ### 2. Iterative Update (The "Token-Saver" Workflow)
 Only send what changed since your last assembly:
@@ -146,6 +151,48 @@ code-assembler .venv/lib/some_dep/ --ext py --compress --output dep_skeleton.md
 
 ---
 
+## An archive for an LLM that opens files
+
+```bash
+code-assembler . --ext py md --zip
+```
+
+writes `codebase.zip`, to upload to an LLM that can open files and run commands. It holds:
+
+- your files, byte for byte, with nothing to parse on the way;
+- `_START_HERE.md`: what to read first, and how to give changes back as a patch;
+- `_context/INDEX.md`: the directories with their size in tokens, and what is missing;
+- `_context/maps/`: one code map per directory, so that the model opens only the files it needs;
+- `_context/MANIFEST.json`: one entry per file, with its hash, for tools.
+
+**The same files give the same archive**, byte for byte, with the same options and the same versions of code-assembler,
+Python, chardet and parsers, at the same Git commit.
+
+**Apply the patch** the model gives back, from the directory the names start from: the current one, unless the screen
+said `The names start from …`.
+
+```bash
+git apply changes.patch
+```
+
+**In a subdirectory of a Git repository, that command does nothing, and says nothing:** Git skips the files of the
+patch. The screen then gives the command to use instead, which works from anywhere in the repository:
+
+```bash
+git apply --directory=path/to/subdirectory changes.patch
+```
+
+With `--compress`, a file of code that has a map is **only** in its map: the model knows what exists, not how it works.
+Documents, data and the code without a map are still there whole, and the screen names the latter.
+
+**Check what you share.** An archive holds the files as they are, secrets included. `--compress` doesn't hide them: a
+map keeps the constants and the code at module level.
+
+A file too large (`--max-size`) is left out and named, never truncated. `--zip` can't be used with `--since`, `--clip`,
+`--rebuild` or `--interactive`.
+
+---
+
 ## 🧙 Interactive Mode
 
 Prefer a guided setup over remembering flags? Launch the wizard — it shows its own live prompts and a full configuration summary before running, so there's nothing to memorize here:
@@ -157,7 +204,7 @@ code-assembler -i
 Answer its questions once, then save them to skip the wizard on every future run:
 
 ```bash
-code-assembler . --ext py md --exclude codebase.md --save-config my_project.json
+code-assembler . --ext py md --save-config my_project.json
 code-assembler --config my_project.json   # reruns with no prompts — see JSON config below
 ```
 
@@ -177,7 +224,8 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 |--------|-------------|
 | `paths` | Files or directories to analyze. If there is no file to assemble, nothing is written and the exit code is 1 |
 | `--ext` / `-e` | Extensions and filenames to include (e.g., `py md Dockerfile`) |
-| `--output` / `-o` | Output file name (default: `codebase.md`) |
+| `--output` / `-o` | Output file name (default: `codebase.md`, or `codebase.zip` with `--zip`) |
+| `--zip` | Write an archive: the files as they are, an index and code maps |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
 | `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a new file was not written, if a file that a README shows is in one block less, if a code block was not used, or if the metadata block was changed) |
 | `--output-dir` | Target directory for reconstruction |
@@ -188,7 +236,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--interactive` / `-i` | Launch the interactive wizard |
 | `--description` | Free-text description embedded in the frontmatter |
 | `--config` / `-c` | Load a JSON configuration file |
-| `--save-config` | Save the current CLI flags to a JSON file, except `--description` (no wizard needed) |
+| `--save-config` | Save the current CLI flags to a JSON file (no wizard needed) |
 | `--exclude` / `-x` | Patterns to exclude (added to defaults): see *Exclusion patterns* below |
 | `--show-excludes` | Print the full list of default exclusion patterns |
 | `--no-recursive` | Disable recursion into subdirectories (default: recursive) |
@@ -307,6 +355,20 @@ assemble_codebase(
 )
 ```
 
+### Code maps and archives
+
+```python
+from code_assembler import assemble_zip, code_maps
+
+maps = code_maps(["./src"], [".py"])  # {"src/pkg": "# Code map of `src/pkg/`…", …}; nothing is written
+result = assemble_zip(["."], [".py", ".md"], "codebase.zip", compress=False)
+print(result.files, result.tokens, result.left_out)
+```
+
+A map holds the imports, constants, signatures and docstrings of the files of one directory, `"."` being the root. It
+only changes when those do: a commit that changes the body of a function changes no map. `docstrings="first_line"`
+keeps the first line of the Python ones.
+
 ### Project Reconstruction
 ```python
 from code_assembler.rebuilder import CodebaseRebuilder
@@ -366,6 +428,7 @@ Only `paths` and `extensions` are required — every other key falls back to the
 | `extensions` | *(required)* | At least one; exact filenames like `Dockerfile`/`Makefile` are auto-detected (capitalized, no leading dot) |
 | `exclude_patterns` | `[]` | Added to the defaults, not a replacement — see `use_default_excludes` |
 | `output` | `"codebase.md"` | `output_file` is another name for it |
+| `zip` | `false` | An archive instead of Markdown, at the root of the config only. An `output` in `.md` becomes `.zip`. `truncate_large_files` and `truncation_limit_lines` have no effect |
 | `description` | *(none)* | Free text embedded in the frontmatter. Omitted entirely from the frontmatter when not set — not written as `null`/`""` |
 | `recursive` | `true` | |
 | `include_readmes` | `true` | |
@@ -450,6 +513,9 @@ code-assembler --config monorepo.json
   override to. Set these inside the JSON itself, at the root or per module.
 - Each module's `.md` file is a complete, independent snapshot — `--rebuild`
   works on any one of them exactly as it would on a single-project file.
+- **With `--zip`** (or `"zip": true` at the root), the modules make one archive: a file asked by several is in it once,
+  and the index describes each module. A module with `"compress": true` has its code only in the maps, except the files
+  that another module asks for whole. A module that fails stops everything, and nothing is written.
 
 ---
 

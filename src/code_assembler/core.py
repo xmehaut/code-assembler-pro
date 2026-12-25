@@ -13,13 +13,16 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from .analyzers import ArchitectureAnalyzer
-from .config import AssemblerConfig, FileEntry, CodebaseStats
+from .config import AssemblerConfig, FileEntry, CodebaseStats, check_config, check_values, resolve_module_configs
 from .constants import EMOJI
 from .file_io import (
+    is_archive,
+    check_output,
     SourceText, UnrestorableSourceError, decode_source, describe_doubt, read_context,
     read_source_head,
 )
 from .formatters import MarkdownFormatter
+from .paths import without_common_climb
 from .selection import Found, SourceWalker
 from .snapshot import SnapshotReader, frontmatter_int
 from .utils import (
@@ -54,6 +57,9 @@ class CodebaseAssembler:
         self.since_filter: Optional[Set[str]] = None
         self.deleted_files: Set[str] = set()
         self.stats = CodebaseStats()
+        # {key: "map" or "cut", of the files whose text here is not all of them}
+        self._partial: Dict[str, str] = {}
+        self._assembled: Set[str] = set()  # absolute paths, of the files of the document
         self.toc_entries: List[FileEntry] = []
         self.content_buffer: List[str] = []
         self.formatter = MarkdownFormatter()
@@ -142,6 +148,11 @@ class CodebaseAssembler:
                 is_map = not compressed.whole
                 self._report_compression(file_path, compressed.whole, compressed.partial)
         is_whole = content == source.text and file_format.get("eol") != "mixed"
+        # A file without functions is its own map, and is not partial
+        if is_truncated:
+            self._partial[key] = "cut"
+        elif content != source.text:
+            self._partial[key] = "map"
 
         line_count = count_lines(content)
         md_block = self.formatter.format_file_block(
@@ -150,6 +161,7 @@ class CodebaseAssembler:
         )
 
         self.content_buffer.append(md_block)
+        self._assembled.add(self.walker.absolute(file_path))
         self._contents[key] = hash(content) if is_whole else None
         self.stats.add_file(get_file_extension(file_path), line_count, size_bytes)
         self.stats.update_largest_file(file_path, size_bytes)
@@ -249,11 +261,14 @@ class CodebaseAssembler:
         is a result, as long as one of the paths exists.
         """
         delta_summary = ""
+        delta = None
         paths = self.walker.paths()
         self.stats.missing_paths = self.walker.missing
         if len(self.walker.missing) == len(self.config.paths):
             raise ValueError(self.walker.why_nothing(self.stats.skipped_files))
         if self.since is not None:
+            if is_archive(self.since):
+                raise ValueError("--since needs a Markdown snapshot, not an archive made by --zip")
             if not os.path.isfile(self.since):
                 raise FileNotFoundError(f"--since: snapshot not found: {self.since}")
             from .delta import compute_delta, format_delta_summary
@@ -262,20 +277,23 @@ class CodebaseAssembler:
             # One read of the snapshot: compute_delta may hash every file,
             # and warns on stderr when it has to guess.
             delta = compute_delta(self.since, all_files)
-            files_to_assemble = delta.modified | delta.added
             self.deleted_files = delta.deleted
-            self.since_filter = files_to_assemble
-            delta_summary = format_delta_summary(
-                delta.modified, delta.added, delta.deleted, delta.note)
-
-            if self.config.show_progress:
-                print(f"\n{EMOJI['mag']} Delta mode: {len(files_to_assemble)} file(s) changed")
+            self.since_filter = delta.modified | delta.added
 
         if self.config.show_progress:
             compress_info = f" (compress={self.config.compress_level})" if self.config.compress else ""
             print(f"\n{EMOJI['rocket']} Starting assembly{compress_info}...\n")
 
         self._process_all(paths)
+
+        if delta is not None:
+            # A file left out is not in the snapshot it is compared with either:
+            # it would be "added" every time
+            added = delta.added & self._assembled
+            delta_summary = format_delta_summary(
+                delta.modified, added, delta.deleted, delta.note)
+            if self.config.show_progress:
+                print(f"\n{EMOJI['mag']} Delta mode: {len(delta.modified | added)} file(s) changed")
 
         if self.since is None and self.stats.total_files == 0:
             raise ValueError(self.walker.why_nothing(self.stats.skipped_files))
@@ -294,7 +312,9 @@ class CodebaseAssembler:
         archi_data = analyzer.analyze_data()
         architecture_md = self.formatter.render("components/architecture.md.j2", archi_data)
 
-        header = self.formatter.generate_header(self.stats, self.config, toc, architecture_md)
+        header = self.formatter.generate_header(
+            self.stats, self.config, toc, architecture_md,
+            compressed=list(self._partial.values()).count("map"))
         if delta_summary:
             header = header.replace("---", f"{delta_summary}\n\n---", 1)
 
@@ -313,8 +333,17 @@ class CodebaseAssembler:
         for key, content in reader.read(list(self._contents)).items():
             if content.text is None:  # one that was compressed or cut is not intact
                 warn(f"{_on_one_line(key)}: --rebuild can't read it back from this snapshot.")
+        # The "../" that all the keys share are dropped by --rebuild, not others
+        keys = list(self._contents)
+        outside = [key for key, target in without_common_climb(keys).items()
+                   if target.startswith("../")]
+        if outside:
+            warn(f"{len(outside)} file(s) outside the current directory, such as "
+                 f"{_on_one_line(outside[0])}: --rebuild refuses them. Assemble from a "
+                 "directory that holds them all.")
         metadata_block = self.formatter.generate_metadata_block(
-            self.toc_entries, reader.quoted, reader.copies, reader.blocks)
+            self.toc_entries, reader.quoted, reader.copies, reader.blocks,
+            deleted=sorted(self.deleted_files), partial=self._partial)
 
         if self.config.show_progress:
             self._print_summary()
@@ -375,6 +404,7 @@ def _assembler_for(
 
 def _assemble_to_file(assembler: CodebaseAssembler) -> str:
     config = assembler.config
+    check_output(config.output_file)
     content = assembler.assemble()
     _write_output(config.output_file, content)
     if config.show_progress:
@@ -440,13 +470,19 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         {"succeeded": {module_name: output_path, ...},
          "failed":    {module_name: error_message, ...}}
     """
-    from .config import check_config, check_values, resolve_module_configs
     from .formatters import MarkdownFormatter
 
     config_data = check_config(config_data)
+    if config_data.pop("zip", False):
+        raise ValueError('assemble_modules() writes Markdown files: for "zip": true, '
+                         'use assemble_from_config()')
     resolved = resolve_module_configs(config_data)  # raises on any static error
     for name, module_config in resolved.items():
         check_values(name, module_config)
+        try:
+            check_output(module_config["output"])
+        except ValueError as error:
+            raise ValueError(f'Module "{name}": {error}') from error
 
     succeeded: Dict[str, str] = {}
     failed: Dict[str, str] = {}
@@ -533,6 +569,73 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
     return {"succeeded": succeeded, "failed": failed}
 
 
+def _refuse_overrides(cli_overrides: dict) -> None:
+    if cli_overrides:
+        raise ValueError(
+            f'CLI overrides ({", ".join(cli_overrides)}) are not supported '
+            'with a "modules" config — set these keys in the JSON itself, '
+            'at the root or per module'
+        )
+
+
+def _override(config_data: dict, cli_overrides: dict) -> None:
+    # CLI overrides win over JSON values — only apply truthy/explicit values
+    # so that a bare --compress=False doesn't accidentally disable JSON compress:true
+    for key, value in cli_overrides.items():
+        if value is not None:
+            if key == "exclude_patterns":
+                value = [*(config_data.get(key) or []), *value]
+            config_data[key] = value
+
+
+_NO_EFFECT_WITH_ZIP = ("truncate_large_files", "truncation_limit_lines")
+
+
+def _warn_of_truncation(configs: Iterable[dict]) -> None:
+    named = [key for key in _NO_EFFECT_WITH_ZIP if any(key in config for config in configs)]
+    if named:
+        keys = " and ".join(f'"{key}"' for key in named)
+        warn(f"{keys}: no effect with zip, which leaves out a file that is too large.")
+
+
+def _archive_from_config(config_data: dict, since: Optional[str], cli_overrides: dict):
+    """`assemble_from_config` with zip: one archive, with or without modules."""
+    from .archive import Module, archive_output, assemble_zip, write_archive
+
+    if since is not None:
+        raise ValueError("--zip can't be used with --since: an archive has no delta")
+
+    if "modules" not in config_data:
+        typed = cli_overrides.get("output") is not None
+        _override(config_data, cli_overrides)
+        if cli_overrides.get("compress_level") is not None and not config_data.get("compress"):
+            raise ValueError("--compress-level goes with --compress")
+        output = archive_output(config_data.pop("output", None), typed)
+        _warn_of_truncation([config_data])
+        return assemble_zip(output=output, **config_data)
+
+    _refuse_overrides(cli_overrides)
+    resolved = resolve_module_configs(config_data, one_output=True)
+    output = archive_output(config_data.get("output"), typed=False)
+    written = config_data["modules"]
+    _warn_of_truncation([config_data, *written.values()])
+    configs, modules = {}, {}
+    for name, module_config in resolved.items():
+        if "output" in written[name]:
+            warn(f'module "{name}": "output" has no effect with zip: there is one archive.')
+        options = {key: value for key, value in module_config.items()
+                   if key not in ("output", "depends_on")}
+        check_values(name, options)
+        configs[name] = AssemblerConfig(output_file=output, **options)
+        modules[name] = Module(
+            # The one of the root is the archive's, not the one of each module
+            description=written[name].get("description"),
+            depends_on=tuple(module_config["depends_on"]),
+            own_patterns="exclude_patterns" in written[name])
+    return write_archive(configs, output, description=config_data.get("description"),
+                         modules=modules, show_progress=config_data.get("show_progress", True))
+
+
 def assemble_from_config(
         config_file: str,
         since: Optional[str] = None,
@@ -560,8 +663,12 @@ def assemble_from_config(
     with open(config_file, 'r', encoding='utf-8') as f:
         config_data = json.load(f)
 
-    from .config import check_config
     config_data = check_config(config_data)
+    # "zip" is a choice of the whole run, which modules don't refuse
+    zip_override = cli_overrides.pop("zip", None)
+    zip_of_config = config_data.pop("zip", False)
+    if zip_of_config if zip_override is None else zip_override:
+        return _archive_from_config(config_data, since, cli_overrides)
     if "modules" in config_data:
         # §11: delta mode is not meaningful across a batch of N independent
         # snapshots — refuse explicitly rather than guessing which module
@@ -575,20 +682,8 @@ def assemble_from_config(
         # silently applying them to every module, or to none, would both be
         # guesses. A module that wants --compress declares "compress": true
         # itself (or inherits it from the config root, per §3).
-        if cli_overrides:
-            raise ValueError(
-                f'CLI overrides ({", ".join(cli_overrides)}) are not supported '
-                'with a "modules" config — set these keys in the JSON itself, '
-                'at the root or per module'
-            )
+        _refuse_overrides(cli_overrides)
         return assemble_modules(config_data)
 
-    # CLI overrides win over JSON values — only apply truthy/explicit values
-    # so that a bare --compress=False doesn't accidentally disable JSON compress:true
-    for key, value in cli_overrides.items():
-        if value is not None:
-            if key == "exclude_patterns":
-                value = [*(config_data.get(key) or []), *value]
-            config_data[key] = value
-
+    _override(config_data, cli_overrides)
     return assemble_codebase(since=since, **config_data)

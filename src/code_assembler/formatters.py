@@ -189,7 +189,9 @@ class MarkdownFormatter:
         }
         return self.render("components/stats_table.md.j2", data)
 
-    def generate_header(self, stats: CodebaseStats, config: AssemblerConfig, toc: str, arch_md: str) -> str:
+    def generate_header(
+            self, stats: CodebaseStats, config: AssemblerConfig, toc: str, arch_md: str,
+            compressed: int = 0) -> str:
         """Generate complete document header using the main_header template."""
         data = {
             "now_short": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -198,7 +200,8 @@ class MarkdownFormatter:
             "total_files": format_number(stats.total_files),
             "estimated_tokens": format_number(stats.estimated_tokens),
             "skipped_count": len(stats.skipped_files),
-            "stats_table": self.generate_stats_table(stats, config)
+            "stats_table": self.generate_stats_table(stats, config),
+            "compressed": compressed,
         }
         return self.render("main_header.md.j2", data)
 
@@ -279,7 +282,9 @@ class MarkdownFormatter:
 
     def generate_metadata_block(
             self, entries: List[FileEntry], quoted: Optional[List[str]] = None,
-            copies: Optional[Dict[str, int]] = None, blocks: Optional[List[str]] = None) -> str:
+            copies: Optional[Dict[str, int]] = None, blocks: Optional[List[str]] = None,
+            deleted: Optional[List[str]] = None,
+            partial: Optional[Dict[str, str]] = None) -> str:
         """
         Generate a hidden JSON metadata block at the end of the Markdown file.
 
@@ -301,7 +306,11 @@ class MarkdownFormatter:
 
         `quoted`, `copies` and `blocks` are about the examples in the READMEs
         shown for context, which are not fenced: see snapshot.SnapshotReader.read.
-        They are only there when needed.
+        They are only there when needed. So is `deleted`, the keys of the files
+        that a delta says are gone: its header only shows the first of them.
+
+        `partial` is {key: "map" or "cut"} for the files whose block is not
+        all of them: `--rebuild` doesn't write those.
 
         `check` is the hash of all the rest: an LLM may take a file it forgot
         out of the list, and nothing else would tell.
@@ -332,6 +341,10 @@ class MarkdownFormatter:
             metadata["copies"] = copies
         if blocks:
             metadata["blocks"] = " ".join(blocks)  # there may be hundreds of them
+        if deleted:
+            metadata["deleted"] = deleted
+        if partial:
+            metadata["partial"] = partial
         metadata["check"] = metadata_check(metadata)
 
         # Wrap the JSON string in an HTML comment to keep it invisible in UI/Renderers

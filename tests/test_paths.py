@@ -297,7 +297,7 @@ class TestNothingToAssemble(ProjectTestCase):
         self.assemble("src")
         self.assertEqual(self.delta("src"), ["✅ No changes detected since last snapshot"])
         (self.w / "p" / "src" / "a.py").unlink()
-        self.assertEqual(self.delta("src"), ["❌ Deleted (1): a.py"])
+        self.assertEqual(self.delta("src"), ["❌ Deleted (1): `src/a.py`"])
         # Nothing left to tell which directory the snapshot was made from
         (self.w / "p" / "src" / "d" / "b.py").unlink()
         self.assertIn("could not be located", self.delta("src")[0])
@@ -679,6 +679,14 @@ if sys.platform == "win32":  # not a skip: exactly one is expected, see check_sk
             self.addCleanup(subprocess.run, ["subst", drive, "/D"], check=True)
             return Path(f"{drive}\\lib")
 
+        def test_an_archive_refuses_a_file_on_another_drive(self):
+            """NOM-2: there is no name it could have in the archive."""
+            from code_assembler import assemble_zip
+            os.chdir(self.w / "p")
+            with self.assertRaisesRegex(ValueError, "they are not on one drive"):
+                assemble_zip([".", str(self.lib)], [".py"], output="a.zip", show_progress=False)
+            self.assertFalse(Path("a.zip").exists())
+
         def test_a_file_on_another_drive_is_rebuilt(self):
             """It was in the document, but not in the metadata: `--rebuild`
             left it out without a word."""
@@ -707,7 +715,8 @@ if sys.platform == "win32":  # not a skip: exactly one is expected, see check_sk
                     (self.lib / "d.py").write_text("D = 2\n", encoding="utf-8")
                     (self.lib / "e.py").rename(self.lib / "f.py")
                     self.assertEqual([line.split(" ", 1)[1].strip() for line in self.delta(*paths)],
-                                     ["Modified (1): d.py", "Added (1): f.py", "Deleted (1): e.py"])
+                                     ["Modified (1): d.py", "Added (1): f.py",
+                                      f"Deleted (1): `{self.key}/e.py`"])
                     (self.lib / "f.py").rename(self.lib / "e.py")
 
 
