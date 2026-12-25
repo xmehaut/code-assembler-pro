@@ -15,6 +15,7 @@ import platform
 import re
 import shutil
 import subprocess
+import unicodedata
 import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
@@ -374,6 +375,11 @@ def _good_to_know(maps: Dict[str, FileMap], whole, only_mapped) -> List[str]:
     if endings:
         lines.append(f"- Line endings other than LF in {_files(len(endings))}, to keep as they "
                      f"are: {_names(endings)}.")
+    control = [source.name for source in whole
+               if any(unicodedata.category(char) == "Cc" for char in source.name)]
+    if control:
+        lines.append("- A control character in their name, which some tools change when they "
+                     f"extract: {_names(control)}.")
     out = [source.name for source in whole if source.leads_out]
     if out:
         lines.append(f"- Read through a link that leads out of the project: {_names(out)}.")

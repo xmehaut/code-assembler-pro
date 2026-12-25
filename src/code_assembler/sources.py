@@ -140,7 +140,7 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
     for key, source in list(files.items()):
         source.name = names[key]
         if source.name.startswith("../"):
-            raise ValueError(_apart(source.name, "they are not under one directory"))
+            raise ValueError(_apart(source.name, "their names don't start from the same directory"))
         if os.name == "nt" and key.startswith("_drives/"):
             raise ValueError(_apart(source.name, "they are not on one drive"))
         if refused := reason_to_refuse(source.name):

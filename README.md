@@ -110,7 +110,7 @@ The full loop: assemble → paste into your LLM → ask for changes → save the
 
 An unmodified file comes back with the same bytes: line endings (LF, CRLF, CR), encoding and byte order mark included, on any system. A modified file keeps its line endings and encoding. Except:
 
-- **Truncated or compressed files** (`--compress`, or larger than the size limit): the snapshot only holds part of them.
+- **Truncated or compressed files** (`--compress`, or larger than the size limit): the snapshot only holds part of them, so `--rebuild` doesn't write them, names them and exits with code 1. A snapshot made by 4.8 doesn't say which they are: `--rebuild` still writes that part in place of the file.
 - **Mixed line endings:** the most frequent one is used throughout. Both the assembly and `--rebuild` say so.
 
 `--rebuild` lists the files whose content is not the original one. Check that you, or your LLM, did edit each of them. If the file itself can't be told from an example quoting it in another file, because both the file and its fences were edited, it isn't written, and a message says so.
@@ -182,6 +182,8 @@ patch. The screen then gives the command to use instead, which works from anywhe
 git apply --directory=path/to/subdirectory changes.patch
 ```
 
+For the lines of a file with CRLF line endings, `git apply` warns of `trailing whitespace`. It changes nothing.
+
 With `--compress`, a file of code that has a map is **only** in its map: the model knows what exists, not how it works.
 Documents, data and the code without a map are still there whole, and the screen names the latter.
 
@@ -227,10 +229,10 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--output` / `-o` | Output file name (default: `codebase.md`, or `codebase.zip` with `--zip`) |
 | `--zip` | Write an archive: the files as they are, an index and code maps |
 | `--since` / `-s` | Delta Mode: Only include changes since this snapshot |
-| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a new file was not written, if a file that a README shows is in one block less, if a code block was not used, or if the metadata block was changed) |
+| `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a file is only partly in the snapshot, if a new file was not written, if a file that a README shows is in one block less, if a code block was not used, or if the metadata block was changed) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
-| `--dry-run` | Preview rebuild without writing files |
+| `--dry-run` | Preview rebuild without writing files (only with `--rebuild`, like `--output-dir`) |
 | `--compress` / `-z` | Leave the bodies of the functions out |
 | `--compress-level` | `signatures` (default), or `summaries`: only the first line of the docstrings (Python) |
 | `--interactive` / `-i` | Launch the interactive wizard |

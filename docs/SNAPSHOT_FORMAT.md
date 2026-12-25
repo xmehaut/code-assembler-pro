@@ -118,7 +118,7 @@ the **end** of the document: it is the first one followed by a JSON object that 
 | `quoted` | optional. Keys of the file headings that are examples inside a README, with repetitions |
 | `copies` | optional. `{key: number of blocks that hold its content}`, when it is not one |
 | `blocks` | optional. Space-separated digests of the code blocks that belong to no file (see §4) |
-| `partial` | optional. `{key: "map" or "cut"}`: the block is not all of the file, only its signatures and docstrings (`--compress`) or its first lines. Take any other value as `"cut"` |
+| `partial` | optional. `{key: "map" or "cut"}`: the block is not all of the file, only its signatures and docstrings (`--compress`) or its first lines. Take any other value as `"cut"`. A compressed or cut snapshot made by 4.8 has no `partial`: it doesn't say which files are whole |
 | `deleted` | optional, in a delta. Sorted keys of the files of the previous snapshot that are gone |
 | `check` | hash of the rest of the block |
 

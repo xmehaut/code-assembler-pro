@@ -141,7 +141,8 @@ class TestEntries(ArchiveTestCase):
     def test_a_path_outside_is_refused(self):
         self.write("src/a.py")
         self.write("../outside/k.py")
-        self.refused(r"\.\./outside/k\.py can't be put with the others", paths=["src", "../outside"])
+        self.refused(r"\.\./outside/k\.py can't be put with the others: their names don't start from "
+                     "the same directory", paths=["src", "../outside"])
 
     def test_an_output_that_is_not_a_zip_file(self):
         self.write("a.py")
@@ -312,6 +313,19 @@ class TestOnlyReadmes(ArchiveTestCase):
         with self.assertRaisesRegex(ValueError, 'module "b": No file to assemble'):
             write_archive(configs, "../a.zip", modules={name: Module() for name in configs})
         self.assertFalse((self.tmp / "a.zip").exists())
+
+
+class TestControlCharacters(ArchiveTestCase):
+    def test_the_index_names_them(self):
+        """`unzip` drops a line break from a name without saying it (AUD-062)."""
+        if os.name == "nt":  # such a name can't be made
+            return
+        for name in ("nl\nx.py", "d\ty/a.py", "plain.py"):
+            self.write(name)
+        entries = self.make()
+        self.assertIn("nl\nx.py", entries)
+        self.assertIn("- A control character in their name, which some tools change when they "
+                      "extract: `d\\x09y/a.py`, `nl\\x0ax.py`.\n", self.index(entries))
 
 
 class TestMapsOnly(ArchiveTestCase):
