@@ -287,6 +287,33 @@ The map of `a/b/` is `_context/maps/a/b.md`, the one of the root is `_context/ma
         self.assertIn("2,600 files, about", index)
 
 
+class TestOnlyReadmes(ArchiveTestCase):
+    """A README shown as context goes with files: alone, it is a mistake in
+    what was asked."""
+
+    def test_context_readmes_alone_are_refused(self):
+        self.write("README.md", "# R\n")
+        self.write("src/README.md", "# S\n")
+        self.write("src/a.py")
+        self.refused('no .pyy file in "."', extensions=[".pyy"])
+        self.refused("left out: .*src/a.py.: too large", max_file_size_mb=0.000001)
+
+    def test_a_readme_that_is_asked_for_is_a_file(self):
+        self.write("README.md", "# R\n")
+        self.assertIn("README.md", self.make(extensions=[".md"]))
+        self.assertIn("README.md", self.make(paths=["README.md"], extensions=[".md"]))
+        self.write("d/README.md", "# D\n")
+        self.assertIn("d/README.md", self.make(paths=["d"], extensions=["md"]))
+
+    def test_a_module_with_only_readmes_fails(self):
+        self.write("a/x.py")
+        self.write("b/README.md", "# R\n")
+        configs = {name: AssemblerConfig(paths=[name], extensions=[".py"]) for name in ("a", "b")}
+        with self.assertRaisesRegex(ValueError, 'module "b": No file to assemble'):
+            write_archive(configs, "../a.zip", modules={name: Module() for name in configs})
+        self.assertFalse((self.tmp / "a.zip").exists())
+
+
 class TestMapsOnly(ArchiveTestCase):
     def setUp(self):
         super().setUp()
