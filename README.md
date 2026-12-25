@@ -2,7 +2,7 @@
 
 > **Hand your code to an LLM as one document, and get it back intact.**
 
-![Version](https://img.shields.io/badge/version-4.8.0-blue)
+![Version](https://img.shields.io/badge/version-4.9.0-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -39,15 +39,6 @@ searches and reads the files by itself. Code maps can still save it some reading
 ---
 
 ## 🚀 Installation
-
-> **4.8.0 is on GitHub only.** `pip install code-assembler-pro` still gives 4.7.1, until 4.9.0. To install 4.8.0:
->
-> `pip install "git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"`
->
-> With compression: `pip install "code-assembler-pro[compress-js] @ git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"`
->
-> The `rebuild` command written in a 4.8 snapshot asks PyPI for 4.8 or later, so it works from 4.9.0 on. Until then, install
-> as above.
 
 ### Standard install (no compression)
 ```bash

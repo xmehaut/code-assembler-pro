@@ -1,1 +1,0 @@
-The assembly says when `--rebuild` will refuse files: some are outside the current directory and others are not (`. ../shared`). A module with an empty name is refused. `"exact_filenames": null` is accepted again, as in 4.8.0; other `null` values such as `"recursive": null` stay refused.

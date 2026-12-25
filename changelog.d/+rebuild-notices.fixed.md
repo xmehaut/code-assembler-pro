@@ -1,1 +1,0 @@
-The assembly names a file that `--rebuild` won't be able to read back. `--rebuild` recognizes a 4.8 snapshot stripped of its checks, and says that it was changed. It counts a file added since and not written apart from the files of the snapshot that are missing.

@@ -30,7 +30,7 @@ a large document:
 ---
 type: source-bundle
 generator: code-assembler-pro
-generator_version: "4.8.0"
+generator_version: "4.9.0"
 rebuild: 'pip install "code-assembler-pro>=4.8" && code-assembler --rebuild <this-file> --output-dir <dir>'
 ...
 ---
@@ -42,15 +42,6 @@ to confirm what you're looking at or how to act on it. A hidden
 `<!-- CODE_ASSEMBLER_METADATA ... -->` JSON block at the true end of the
 file is what `--rebuild` actually parses; the frontmatter is there so you
 don't have to go looking for it.
-
-**4.8.0 is on GitHub only.** Until 4.9.0 is on PyPI, `pip` finds no version for
-the `rebuild:` command, and `pip install code-assembler-pro` gives 4.7.1, which
-refuses the snapshots of 4.8. Install it this way, then run the second half of
-the command:
-
-```bash
-pip install "git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"
-```
 
 Before relying on the content, read the `## Stats` section: it names the
 files that were left out, the paths that were asked for and not found, and

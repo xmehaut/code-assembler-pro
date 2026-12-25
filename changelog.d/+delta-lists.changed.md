@@ -1,1 +1,0 @@
-A delta gives the deleted files by their whole path, 50 at most in its header and all of them in its metadata block (`deleted`). "Added" only counts files that are in the delta: a file that the snapshot had left out was announced as added every time, and "No changes detected" never appeared again.
