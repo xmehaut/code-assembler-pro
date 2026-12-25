@@ -175,8 +175,8 @@ said `The names start from …`.
 git apply changes.patch
 ```
 
-**In a subdirectory of a Git repository, that command does nothing, and says nothing** (`git apply` skips the paths
-outside the directory it takes them from). Run it from the root of the repository, and name the subdirectory:
+**In a subdirectory of a Git repository, that command does nothing, and says nothing:** Git skips the files of the
+patch. The screen then gives the command to use instead, which works from anywhere in the repository:
 
 ```bash
 git apply --directory=path/to/subdirectory changes.patch

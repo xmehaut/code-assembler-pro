@@ -194,8 +194,8 @@ Small enough for any release:
   `--rebuild` and `--since` cope with them, but the snapshot changes with the
   directory it was made from. `--zip` removes the leading `../`.
 - **A patch from a `--zip` archive made in a subdirectory of a Git repository**
-  must be applied with `git apply --directory=`: without it, Git skips it without
-  an error.
+  must be applied with `git apply --directory=`, which the screen gives: without
+  it, Git skips it without an error.
 
 ---
 

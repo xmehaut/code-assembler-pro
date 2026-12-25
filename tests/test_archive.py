@@ -502,6 +502,43 @@ class TestCommit(GitTestCase):
         self.assertEqual(self.state("src/a.py"), "modified")
 
 
+class TestInASubdirectory(GitTestCase):
+    def line(self):
+        lines = [line.strip() for line in self.screen.getvalue().splitlines()
+                 if "git apply" in line]
+        return lines[0] if lines else None
+
+    def test_no_line_outside_git_or_at_the_root(self):
+        self.write("a.py")
+        self.make()
+        self.assertIsNone(self.line())
+        self.git("init", "-q")
+        self.make()
+        self.assertIsNone(self.line())
+
+    def test_the_command_on_the_screen_works_from_anywhere(self):
+        """`git apply` alone skips the patch of an archive made in a
+        subdirectory, with exit code 0. No commit is needed for the line."""
+        self.git("init", "-q")
+        self.git("config", "core.autocrlf", "false")
+        for directory, typed in (("packages/app", "packages/app"),
+                                 ("packages/my app", '"packages/my app"')):
+            with self.subTest(directory):
+                self.write(f"{directory}/src/a.py", "a = 1\n")
+                os.chdir(directory)
+                self.make()
+                self.assertEqual(self.line(), "To apply a patch here: git apply "
+                                              f"--directory={typed} changes.patch")
+                os.chdir(self.project)
+                patch_file = self.tmp / "changes.patch"
+                patch_file.write_bytes(b"diff --git a/src/a.py b/src/a.py\n--- a/src/a.py\n"
+                                       b"+++ b/src/a.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n")
+                for where in (".", directory, f"{directory}/src"):
+                    self.write(f"{directory}/src/a.py", "a = 1\n")
+                    self.git("apply", f"--directory={directory}", str(patch_file), cwd=where)
+                    self.assertEqual(Path(directory, "src/a.py").read_bytes(), b"a = 2\n", where)
+
+
 class TestThePatch(GitTestCase):
     """V-21: the commands are those of `_START_HERE.md`, run as written."""
 

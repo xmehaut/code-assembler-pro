@@ -12,13 +12,14 @@ import io
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import zipfile
 from collections import defaultdict
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .codemaps import FileMap, directory_maps, map_files
 from .compressor import GRAMMARS
@@ -448,26 +449,39 @@ def _manifest(found: Sources, configs, modules, maps, whole, only_mapped, commit
 
 # --- The commit -------------------------------------------------------------
 
+def _git(root: str) -> Optional[Callable[..., bytes]]:
+    """Run a Git command in `root`, None without Git."""
+    git = shutil.which("git")
+    # Not a `git` found in the project itself, as Windows would look for it
+    here = {os.path.normcase(os.path.realpath(path)) for path in (os.curdir, root)}
+    if git is None or os.path.normcase(os.path.dirname(os.path.realpath(git))) in here:
+        return None
+
+    def run(*arguments: str) -> bytes:
+        return subprocess.run(
+            [git, *arguments], cwd=root, capture_output=True, check=True,
+            stdin=subprocess.DEVNULL, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
+
+    return run
+
+
+def _prefix(run: Callable[..., bytes]) -> str:
+    """The directory of `run` from the root of its repository, "" at the root."""
+    return os.fsdecode(run("rev-parse", "--show-prefix")).rstrip("\r\n")
+
+
 def _commit(found: Sources) -> Tuple[Optional[str], bool]:
     """
     (HEAD of the repository that holds the files, whether one of them is not
     as in it). (None, False) without Git or without a commit. Only commands
     that write nothing, and run no program the repository could name.
     """
-    git = shutil.which("git")
-    # Not a `git` found in the project itself, as Windows would look for it
-    here = {os.path.normcase(os.path.realpath(path)) for path in (os.curdir, found.root)}
-    if git is None or os.path.normcase(os.path.dirname(os.path.realpath(git))) in here:
+    run = _git(found.root)
+    if run is None:
         return None, False
-
-    def run(*arguments: str) -> bytes:
-        return subprocess.run(
-            [git, *arguments], cwd=found.root, capture_output=True, check=True,
-            stdin=subprocess.DEVNULL, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}).stdout
-
     try:
         commit = run("rev-parse", "--verify", "--quiet", "HEAD^{commit}").decode("ascii").strip()
-        prefix = os.fsdecode(run("rev-parse", "--show-prefix")).rstrip("\r\n")
+        prefix = _prefix(run)
         listing = run("ls-tree", "-r", "-z", "--full-tree", "HEAD")
     except (OSError, subprocess.CalledProcessError, UnicodeError):
         return None, False
@@ -528,6 +542,19 @@ def _is_committed(tree, top: str, path: str, data: bytes, algorithm: str) -> boo
 
 # --- On the screen ----------------------------------------------------------
 
+def _subdirectory(root: str) -> str:
+    """
+    `root` from the root of the Git repository that holds it, as to be typed in
+    a command, or "". There, `git apply` alone skips every file of a patch made
+    from the archive, without a word.
+    """
+    run = _git(root)
+    try:
+        directory = _prefix(run).rstrip("/") if run else ""
+    except (OSError, subprocess.CalledProcessError):
+        return ""  # not in a repository
+    return f'"{directory}"' if re.search(r"[^\w./+@=,-]", directory) else directory
+
 def _report(result: ZipResult, found: Sources, maps, size: int, show_progress: bool) -> None:
     for source in found.files:
         if source.decoded and (doubt := describe_doubt(source.decoded)):
@@ -542,6 +569,8 @@ def _report(result: ZipResult, found: Sources, maps, size: int, show_progress: b
     start = os.path.relpath(found.root)
     if start != os.curdir:  # where a patch will apply
         print(f"     The names start from {start}")
+    if directory := _subdirectory(found.root):
+        print(f"     To apply a patch here: git apply --directory={directory} changes.patch")
     if result.maps_only:
         number = result.maps_only
         print(f"     {number:,} more {'file is' if number == 1 else 'files are'} only in the maps")
