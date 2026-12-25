@@ -122,7 +122,7 @@ class TestCliShowExcludes(unittest.TestCase):
             paths=[], extensions=None, output="codebase.md",
             exclude_patterns=None, recursive=True, include_readmes=True,
             use_default_excludes=True, max_size=10.0, since=None,
-            clip=False, save_config=None, compress=False,
+            clip=False, save_config=None, compress=False, zip=False,
             compress_level="signatures",
                 description=None,
     )
@@ -148,7 +148,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
             paths=[], extensions=None, output="codebase.md",
             exclude_patterns=None, recursive=True, include_readmes=True,
             use_default_excludes=True, max_size=10.0, since=None,
-            clip=False, save_config=None, compress=False,
+            clip=False, save_config=None, compress=False, zip=False,
             compress_level="signatures",
                 description=None,
     )
@@ -179,7 +179,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
             paths=[], extensions=None, output="codebase.md",
             exclude_patterns=None, recursive=True, include_readmes=True,
             use_default_excludes=True, max_size=10.0, since=None,
-            clip=False, save_config=None, compress=False,
+            clip=False, save_config=None, compress=False, zip=False,
             compress_level="signatures",
                 description=None,
     )

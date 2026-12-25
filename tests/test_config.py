@@ -58,7 +58,7 @@ class TestCheckedBeforeAnythingIsWritten(ProjectTestCase):
             ("false as a text", {"recursive": "false"}, '"recursive" in module "api" must be true or false'),
             ("since", {"since": "old.md"}, '"since" is an option of the command line'),
             ("negative size", {"max_file_size_mb": -1}, 'Module "api": max_file_size_mb must be positive'),
-            ("zip, not there yet", {"zip": True}, 'unknown key "zip"'),
+            ("zip in a module", {"zip": True}, '"zip" goes at the root of the config'),
         ):
             with self.subTest(case=case):
                 with self.assertRaises(ValueError) as raised:
@@ -127,7 +127,7 @@ class TestOutputFile(ProjectTestCase):
 
 class TestSaveConfig(ProjectTestCase):
     def test_every_option_that_has_a_key_is_saved(self):
-        argv = ["code-assembler", "core", "-e", ".py", "-o", "out.md", "-x", "secret",
+        argv = ["code-assembler", "core", "-e", ".py", "-o", "out.zip", "--zip", "-x", "secret",
                 "--no-recursive", "--no-readmes", "--no-default-excludes", "--max-size", "3",
                 "--compress", "--compress-level", "summaries", "--description", "My project",
                 "--save-config", "saved.json"]

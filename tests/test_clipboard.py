@@ -82,6 +82,7 @@ class TestClipboard(unittest.TestCase):
             max_size=10.0,
             since=None,
             compress=False,
+            zip=False,
             compress_level="signatures",
             description=None
         )

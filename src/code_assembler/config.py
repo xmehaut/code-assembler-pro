@@ -36,6 +36,7 @@ CONFIG_TYPES: Dict[str, str] = {
     "truncate_large_files": _YES_NO,
     "show_progress": _YES_NO,
     "compress": _YES_NO,
+    "zip": _YES_NO,                 # at the root only: not a field of AssemblerConfig
     "max_file_size_mb": _NUMBER,
     "truncation_limit_lines": _WHOLE,
     "depends_on": _LIST,            # of a module; at the root, ignored
@@ -90,6 +91,8 @@ def check_config(data: Any) -> dict:
     checked = _check_keys(data, "the config", ("modules",))
     modules = data["modules"]
     if isinstance(modules, dict):  # else: see resolve_module_configs
+        if any(isinstance(module, dict) and "zip" in module for module in modules.values()):
+            raise ValueError('"zip" goes at the root of the config: it applies to all the modules')
         checked["modules"] = {
             name: _check_keys(module, f'module "{name}"') if isinstance(module, dict) else module
             for name, module in modules.items()}
@@ -163,7 +166,7 @@ class AssemblerConfig:
             if isinstance(getattr(self, name), str):
                 raise ValueError(f"{name} must be {_LIST}, got: {getattr(self, name)!r}")
         for name in (key for key, kind in CONFIG_TYPES.items() if kind == _YES_NO):
-            if isinstance(getattr(self, name), str):
+            if isinstance(getattr(self, name, None), str):
                 raise ValueError(f"{name} must be {_YES_NO}, got: {getattr(self, name)!r}")
         self.exclude_patterns = list(self.exclude_patterns or [])
         self.exact_filenames = list(self.exact_filenames or [])
@@ -323,7 +326,7 @@ def derive_module_output(root_output: str, module_name: str) -> str:
     return str(p.parent / new_name) if str(p.parent) != "." else new_name
 
 
-def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
+def resolve_module_configs(config_data: dict, one_output: bool = False) -> Dict[str, dict]:
     """
     Expand a "modules" block (docs/MODULES_SPEC.md §2-4) into one fully-resolved
     config dict per module, ready to pass as **kwargs to assemble_codebase().
@@ -357,7 +360,7 @@ def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
     # self-reference error for that module. §6 scopes it to per-module only.
     root_defaults = {
         k: v for k, v in config_data.items()
-        if k not in ("modules", "paths", "output", "depends_on")
+        if k not in ("modules", "paths", "output", "depends_on", "zip")
     }
     root_output = config_data.get("output", "codebase.md")
 
@@ -407,6 +410,9 @@ def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
                 raise ValueError(f'Module "{name}" cannot depend_on itself')
             if dep not in module_names:
                 raise ValueError(f'Module "{name}" depends_on unknown module "{dep}"')
+
+    if one_output:  # an archive: the modules write no file of their own
+        return resolved
 
     # §4: the second module would replace the first one's file, and both would
     # be reported as assembled. Files are compared, not names: "./same.md" is

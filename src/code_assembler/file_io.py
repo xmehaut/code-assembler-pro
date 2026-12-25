@@ -292,6 +292,16 @@ def check_output(path: str) -> None:
         raise ValueError(f'the output must be a file, got: "{path}"')
 
 
+def is_archive(path: str) -> bool:
+    """Whether a file is a zip file, or is named as one."""
+    if not os.path.isfile(path):
+        return False
+    if path.lower().endswith(".zip"):
+        return True
+    with open(path, "rb") as f:
+        return f.read(4) == b"PK\x03\x04"
+
+
 def write_whole(path: str, content: Union[str, bytes], encoding: str = "utf-8") -> None:
     """
     Write a file beside itself, then put it in place: an error leaves the

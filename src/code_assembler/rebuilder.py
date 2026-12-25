@@ -11,7 +11,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .file_io import encode_source, has_lost_invalid_bytes, is_guess
+from .file_io import encode_source, has_lost_invalid_bytes, is_archive, is_guess
 from .paths import reason_to_refuse, without_common_climb
 from .snapshot import (
     FoundContent, SnapshotReader, UnusedBlock, find_metadata, frontmatter_int, has_guard,
@@ -34,6 +34,8 @@ class CodebaseRebuilder:
     """Handles the reconstruction of files from a Markdown codebase."""
 
     def __init__(self, md_path: str, output_dir: str, dry_run: bool = False):
+        if is_archive(md_path):
+            raise ValueError(f"{md_path} is an archive made by --zip: unzip it")
         self.md_path = Path(md_path)
         self.output_dir = Path(output_dir)
         self.dry_run = dry_run

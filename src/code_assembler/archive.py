@@ -152,6 +152,24 @@ def write_archive(
     return result
 
 
+def archive_output(output: Optional[str], typed: bool) -> str:
+    """
+    The archive to write, from the output that was asked: typed on the command
+    line, or else the "output" of a config, which was made for Markdown.
+    """
+    if output is None:
+        return "codebase.zip"
+    check_output(output)
+    stem, extension = os.path.splitext(output)
+    if extension.lower() == ".zip":
+        return output
+    if typed:
+        raise ValueError(f"--zip writes a .zip file: --output {output}")
+    if extension.lower() == ".md":
+        return stem + ".zip"
+    raise ValueError(f'with zip, "output" must end with .zip or .md, got: "{output}"')
+
+
 def made_with(maps: Dict[str, FileMap]) -> Dict[str, Any]:
     """What the archive depends on besides the files and the options."""
     packages = set()
