@@ -3,7 +3,7 @@
 What a program, or a person, needs to read a snapshot made by code-assembler 4.8 or later, without code-assembler.
 
 Sections 1 to 3 are enough to get the files back from a snapshot that nobody has modified. Section 4 is about snapshots
-that an AI, or someone, has edited.
+that an AI, or someone, has edited, and section 5 about the archive of `--zip`, which holds the files as they are.
 
 ## 1. What a snapshot is for
 
@@ -185,7 +185,30 @@ file is listed, and is not an error.
 Snapshots made by 4.7 or earlier have no `formats`: their fences are always three backticks, their files are written
 with the line endings of the system, and new files are not looked for.
 
-## 5. What may change, and how a reader knows
+## 5. The archive of `--zip`
+
+A zip file, entries not compressed, dated 1980-01-01, in this order: `_START_HERE.md`, `_context/INDEX.md`,
+`_context/MANIFEST.json`, the maps (`_context/maps.md` for the root, `_context/maps/<directory>.md`), then the files,
+sorted by the UTF-8 bytes of their names. A file has its name relative to the directory the paths have in common with
+the one the tool was run from, with `/`, and its bytes are those of the disk.
+
+`_context/MANIFEST.json` is UTF-8 JSON:
+
+| Key | Content |
+|---|---|
+| `format` | `1`. It grows if a key changes its meaning or goes away: then don't guess |
+| `generator`, `version`, `python`, `chardet`, `parsers` | what made the archive; `parsers` holds those that made a map |
+| `source_commit`, `dirty` | the Git commit of the files; `dirty: true` if one of them is not as in it (line endings aside). Absent outside Git |
+| `options` | `extensions`, `recursive`, `include_readmes`, `use_default_excludes`, `max_file_size_mb`, and `compress`, `compress_level` if compressed. Absent with modules |
+| `modules` | with a `modules` config: `{name: {description, depends_on, paths, options}}` |
+| `files` | `{name: entry}`: exactly the files of the archive |
+| `maps_only` | the same, for the files that are only in a map (`--compress`). Absent if none |
+| `left_out` | `{name: reason}` |
+
+An entry has `sha256` (hexadecimal, of the bytes) and `bytes`; then only what applies: `eol` and `encoding` (as in
+`formats`), `no_map` (the reason), `partial_map`, `modules`.
+
+## 6. What may change, and how a reader knows
 
 - `generator_version` in the frontmatter and `version` in the metadata say which version wrote the snapshot.
 - The guard line and the `rebuild` command name the oldest version able to rebuild it, currently 4.8. It is raised only

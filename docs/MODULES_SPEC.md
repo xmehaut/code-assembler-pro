@@ -13,7 +13,7 @@ snapshot says which others exist, so that an agent can choose what to open next 
 ## 2. Configuration
 
 `modules` is a root-level key of the JSON config. There is no CLI flag: it describes a structure, not a one-shot
-command. Its value is a non-empty object of `{name: module config}`. `output_file` is another name for `output`, at the
+command. (`zip`, also a root key, has one: §11.) Its value is a non-empty object of `{name: module config}`. `output_file` is another name for `output`, at the
 root and in a module; with both, `output` wins.
 
 ```json
@@ -64,6 +64,10 @@ The directory of an output is not created: a module whose `output` is in a missi
 
 Two modules that would write the same file are an error. The files are compared, not their names (`./same.md` is
 `same.md`), and case is ignored on every system.
+
+**With `zip`**, there is one output for the whole batch, the archive: the root `output` (default `codebase.zip`; a
+name in `.md` becomes `.zip`). The `output` of a module has no effect, and is named. Nothing is derived, and two
+modules may name the same file.
 
 ## 5. `description`
 
@@ -124,11 +128,17 @@ previous run is left as it is. The command then exits with code 1, even if other
 {"succeeded": {"api": "codebase_api.md"}, "failed": {"ghost": "path(s) not found: ./ghost"}}
 ```
 
+**With `zip`**, a module that fails, a missing path included, stops the whole batch: nothing is written. A file asked
+by several modules is in the archive once. It is only in its map if every module that asks for it has `compress`. The
+`description` of the root is the one of the archive; each module has its own in the index. `zip` is a key of the root:
+in a module, it is an error.
+
 ## 11. What a `modules` config refuses
 
 - `--since`, and a `since` key in the config: there is no single snapshot to compare N outputs with.
 - CLI overrides, that is, paths and any option that changes a key of the config (`--exclude`, `--ext`, `--output`,
-  `--compress`, `--description`…): there is no single module to apply them to. Set the key in the JSON.
+  `--compress`, `--description`…): there is no single module to apply them to. Set the key in the JSON. `--zip` is the
+  exception: it applies to the whole batch.
 - `--clip`: there is no single text to copy. It is refused before anything is assembled.
 
 They are refused with a message, never guessed at. `--rebuild` works on each output file, as on any snapshot.

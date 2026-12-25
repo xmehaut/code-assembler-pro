@@ -100,6 +100,14 @@ Any other code block that you add out of the files, such as a command to run,
 is reported too, with exit code 1. So leave these out of your answer, or give
 them apart from the snapshot.
 
+## Reading an archive made with `--zip`
+
+If you receive a zip with `_START_HERE.md` at its root, read that file first. In short: `_context/INDEX.md` lists the
+directories and what is missing; `_context/maps/<directory>.md` (`_context/maps.md` for the root) shows what each file
+offers, without the bodies of the functions; open a file before you change it or say how it works. The files listed
+under `maps_only` in `_context/MANIFEST.json` are only in the maps: don't guess their bodies. Give changes back as
+`_START_HERE.md` says, with a patch made by `git`.
+
 ## Describing what a file contains
 
 Two optional fields, useful when you're the one generating a snapshot
@@ -388,13 +396,25 @@ user that excluded nothing is reported (`unused_patterns`): a mistake in one
 sends to an LLM what was meant to stay private.
 
 **No empty snapshot.** `assemble()` raises if there is no file to assemble,
-and says why (`_why_nothing`). An empty delta is a result.
+and says why (`SourceWalker.why_nothing`, selection.py). An empty delta is a result.
 
 **A file that the run writes is never taken,** nor the snapshot of `--since`:
 `SourceWalker` compares the files, not only their names (`_identity`): macOS
 ignores the case. A new output must be given to it. A link to
 a directory that holds it is not opened, and a name that is not UTF-8 is left
 out: the three are in `left_out`, so under *Stats* and on stderr.
+
+**Which files is decided in one place, `selection.py`,** for Markdown, `--zip` and `code_maps()`. `sources.py` reads
+them and names them for the last two. Don't select files anywhere else: a file excluded on one side would get out by
+the other.
+
+**The archive is the same for the same files** (archive.py): no date, no compression, entries in the order of their
+bytes. What depends on the machine comes from `made_with`, and a test compares the whole archive to a fingerprint:
+change it only if the format changes, and then `FORMAT` if a key of the manifest changes its meaning or goes away.
+The entries the tool creates are a list, not a dictionary: two of the same name must be refused, not merged.
+
+**A map depends on names and code without bodies, and nothing else** (codemaps.py): no date, size or version. A file
+is left out of a `--compress` archive only if its map exists and is not empty.
 
 **Write an output with `write_whole` (file_io.py),** beside itself then in
 place, so that an error never damages the previous one.
