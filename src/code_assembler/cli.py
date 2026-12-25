@@ -178,6 +178,10 @@ def _save_config(args: argparse.Namespace, extensions: List[str]) -> None:
 
 def main() -> None:
     """Main entry point."""
+    # A name, or the text of an LLM, may hold what the output can't write:
+    # redirected on Windows, it is often in cp1252
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     args = parse_args()
     content: Optional[str] = None
 
@@ -200,10 +204,8 @@ def main() -> None:
             count, errors = rebuilder.rebuild()
             if errors:
                 print(f"\n{EMOJI['warning']} Rebuild completed with {len(errors)} warning(s):")
-                encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
                 for err in errors:
-                    # It may quote an LLM: a Windows console can't print every emoji
-                    print("   - " + err.encode(encoding, "backslashreplace").decode(encoding))
+                    print("   - " + err)
             if rebuilder.new:
                 print()
                 for path in rebuilder.new:

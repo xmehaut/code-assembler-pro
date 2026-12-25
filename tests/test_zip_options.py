@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -136,6 +138,25 @@ class TestCommandLine(ZipTestCase):
         self.assertEqual(Path("api.zip").read_bytes(), Path("cli.zip").read_bytes())
         self.assertEqual(Path("config.zip").read_bytes(), Path("cli.zip").read_bytes())
         self.assertIsInstance(self.quietly(assemble_from_config, config), str)
+
+
+class TestAnOutputThatCanNotWriteEveryName(ZipTestCase):
+    def test_the_command_does_not_fail_after_writing(self):
+        """Redirected on Windows, the output is in cp1252: printing the name of
+        a file without a map raised, once the archive was written."""
+        self.write("日本/名.zig", "const a = 1;\n")
+        source = str(Path(cli.__file__).parent.parent)
+        environment = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0",
+                       "PYTHONPATH": os.pathsep.join(
+                           filter(None, [source, os.environ.get("PYTHONPATH")]))}
+        for options in (["--zip", "--compress"], ["--compress"]):
+            with self.subTest(options):
+                done = subprocess.run(
+                    [sys.executable, "-m", "code_assembler.cli", ".", "--ext", "zig", *options],
+                    env=environment, capture_output=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertIn(rb"\u65e5", done.stdout + done.stderr)
+                self.assertNotIn(b"An error occurred", done.stdout)
 
 
 class TestConfig(ZipTestCase):
