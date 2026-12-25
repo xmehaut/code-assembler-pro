@@ -468,7 +468,7 @@ class TestCommit(GitTestCase):
         self.assertEqual(self.state("link.py"), "modified")
         self.write("real.py")
         os.remove("link.py")
-        os.symlink("src/a.py", "link.py")  # another target, same bytes
+        os.symlink(os.path.join("src", "a.py"), "link.py")  # another target, same bytes
         self.assertEqual(self.state("link.py"), "modified")
         os.remove("src/a.py")
         os.symlink(os.path.join("..", "real.py"), "src/a.py")  # a link where a file was

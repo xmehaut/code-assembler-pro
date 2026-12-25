@@ -715,7 +715,8 @@ if sys.platform == "win32":  # not a skip: exactly one is expected, see check_sk
                     (self.lib / "d.py").write_text("D = 2\n", encoding="utf-8")
                     (self.lib / "e.py").rename(self.lib / "f.py")
                     self.assertEqual([line.split(" ", 1)[1].strip() for line in self.delta(*paths)],
-                                     ["Modified (1): d.py", "Added (1): f.py", "Deleted (1): e.py"])
+                                     ["Modified (1): d.py", "Added (1): f.py",
+                                      f"Deleted (1): `{self.key}/e.py`"])
                     (self.lib / "f.py").rename(self.lib / "e.py")
 
 
