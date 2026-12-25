@@ -242,8 +242,7 @@ class CodebaseAssembler:
             """What the walk could not open, at its place among the others."""
             nonlocal reported
             for key, reason in list(self.walker.left_out.items())[reported:]:
-                if reason != "permission denied":
-                    warn(f"{key}: left out of the snapshot: {reason}.")
+                warn(f"{key}: left out of the snapshot: {reason}.")
                 self.stats.skip_file(key, reason, key in self.walker.directories_left_out)
                 reported += 1
 

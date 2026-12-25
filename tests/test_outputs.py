@@ -4,14 +4,14 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
 from code_assembler import cli
+from code_assembler.core import assemble_codebase
 from code_assembler.file_io import write_whole
-
 
 
 class ProjectTestCase(unittest.TestCase):
@@ -101,6 +101,29 @@ class TestOptionsOfRebuild(unittest.TestCase):
                 self.assertEqual(stop.exception.code, 1)
                 self.assertIn(f"{option[0]} goes with --rebuild", screen.getvalue())
                 self.assertEqual(sorted(os.listdir(".")), ["a.py", "c.json"])
+
+
+class TestADirectoryThatCanNotBeRead(unittest.TestCase):
+    def test_it_is_named_on_stderr_too(self):
+        """It was only under Stats in Markdown, unlike with --zip (AUD-062)."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+        Path("src/locked").mkdir(parents=True)
+        Path("src/a.py").write_text("A = 1\n", encoding="utf-8")
+        listed = Path.iterdir
+
+        def iterdir(path):
+            if path.name == "locked":
+                raise PermissionError(13, "Permission denied")
+            return listed(path)
+
+        errors = StringIO()
+        with patch.object(Path, "iterdir", iterdir), redirect_stderr(errors), \
+                redirect_stdout(StringIO()):
+            assemble_codebase(["src"], [".py"], output="s.md", show_progress=False)
+        self.assertEqual(errors.getvalue().count("src/locked: left out of the snapshot: permission denied."), 1)
 
 
 if __name__ == "__main__":
