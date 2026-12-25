@@ -2,6 +2,84 @@
 
 <!-- towncrier release notes start -->
 
+## [4.9.0] - 2026-12-25
+
+The first version on PyPI since 4.7.1: it also brings everything listed under
+4.8.0 below, such as Python 3.12 or later. Changes that can break a script or
+a config start with **Breaking:**.
+
+### Added
+
+- After `--zip`, the screen and the README give the sentence to tell the model: `Read _START_HERE.md first, and follow it.` Some models don't open that file on their own.
+- With `--compress`, a file that is left whole is named on stderr and under
+  *Stats*, with the reason: a missing parser, a language that is not supported, or
+  a syntax error. So is a file that the parser did not fully understand. Nothing is
+  said of documents and data (Markdown, JSON…), which have no functions.
+- `--compress-level summaries`: only the first line of each docstring is kept, in
+  Python. It takes the place of `docstrings_only`, which never did anything, and is
+  still accepted, with a warning.
+- `--zip`, or `"zip": true` in a config, writes an archive for an LLM that can open files (`codebase.zip` by default). With `--compress`, a file of code that has a map is only in its map. A `modules` config gives one archive for all its modules.
+  In a subdirectory of a Git repository, the screen says how to apply a
+  patch there.
+- `.mts` and `.cts` files are TypeScript: they have a map, and their code blocks their language.
+- `assemble_zip()` writes an archive of a project for an LLM that can open files: the files as they are on the disk, and `_context/`, with an index, a map of each directory and a manifest. The same files and options give the same archive, byte for byte. A README shown as context does not make an archive on
+  its own.
+- `code_maps()`, from Python: the code map of each directory, without writing anything. A map holds what each file offers (imports, constants, signatures, docstrings), and a commit that only changes function bodies changes no map.
+
+### Changed
+
+- **Breaking:** `--dry-run` and `--output-dir` without `--rebuild` are an
+  error. They had no effect: with `--dry-run`, the snapshot or the archive
+  was written all the same.
+- **Breaking:** `--rebuild` ends with code 1 when a file is found in fewer blocks than at the assembly: it may have been removed, and the block that is left be an example of it, in a README.
+- **Breaking:** `--rebuild` no longer writes a file of which the snapshot only holds a part, its map (`--compress`) or its first lines (too large). It names them and ends with code 1. It used to replace the file with its signatures, and end with code 0. The snapshot says which files these are, in its header and in its metadata block (`partial`). Snapshots made before are rebuilt as before.
+- **Breaking:** in `siblings`, `file` is now the path from the document to that of the sibling, such as `../core/codebase.md`, not its name alone.
+- **Breaking:** the whole config, every module included, is checked before anything is written: an unknown key, a value of the wrong type or invalid, `"since"`, and `--clip` with `"modules"` are errors. A config that had `"recursive": "false"`, or another text where true or false is expected, is now refused: it was read as true. A text in place of a list is refused too, from Python as well.
+- **Breaking:** in the frontmatter of a batch, the names of modules and files, and the descriptions, are now quoted: a YAML parser reads them back as they are, whether they are `yes`, `a: b` or hold an emoji. A script that reads these lines without a YAML parser finds `module: "api"`, no longer `module: api`.
+- The `compress-*` extras ask for tree-sitter 0.25 or later, which `pip` installs: the grammars published today can't be loaded by older versions.
+- A delta gives the deleted files by their whole path, 50 at most in its header and all of them in its metadata block (`deleted`). "Added" only counts files that are in the delta: a file that the snapshot had left out was announced as added every time, and "No changes detected" never appeared again.
+- When `--since` finds the files of the snapshot in another directory than the current one, the delta says so, and no longer "No changes detected".
+
+### Fixed
+
+- A directory that can't be read is named on stderr in Markdown too. The
+  index of an archive names the files whose name holds a control character,
+  which `unzip` changes. The refusal of files that have no directory to be
+  named from no longer says that they are not under one directory. The
+  README says that `--rebuild` doesn't write truncated or compressed files.
+- A file whose name is not UTF-8 is left out and named. One such file made the whole assembly fail, and emptied the previous output.
+- `--clip` says on stderr when nothing was copied, as on Linux without `xclip` or `xsel`. It said nothing.
+- A function whose closing brace is missing, or is found too late by the parser, no longer takes the following ones out of the map: its body stays, and the file is named as partial.
+- A link to a directory that holds it is not followed any more, and is named: `src/loop -> ..` put the same files in the snapshot dozens of times.
+- A name that the output can't write, such as a Japanese one when the output
+  is redirected on Windows, is shown escaped: the command stopped with
+  `'charmap' codec can't encode characters`.
+- An error while writing no longer damages the previous output: the new one is written beside it, then put in its place, with the same permissions.
+  An output that can't be replaced, such as a file mounted alone in a container, is written in place.
+- An output that can't be a file (empty, `out/`, `.`, a directory) is refused before anything is assembled, and in a batch before the first module is written. `-o ""` left the snapshot in a `.tmp` file next to the current directory.
+- The assembly names a file that `--rebuild` won't be able to read back. `--rebuild` recognizes a 4.8 snapshot stripped of its checks, and says that it was changed. It counts a file added since and not written apart from the files of the snapshot that are missing.
+- The assembly says when `--rebuild` will refuse files: some are outside the current directory and others are not (`. ../shared`). A module with an empty name is refused. `"exact_filenames": null` is accepted again, as in 4.8.0; other `null` values such as `"recursive": null` stay refused.
+- The file being written is never assembled, in a batch those of all the modules, and neither is the snapshot given to `--since`: it is named under *Stats*. Run twice in a directory with its `.md` files, the second snapshot held the first one, and `--since` listed the old snapshot as added.
+- The map of a C or C++ file no longer loses whole classes and namespaces. `class EXPORT Name {` was read as a function, and so were the namespaces of a `.h`, read as C: what they held was taken out as its body. A `.h` is now read as C++ when that works better (with `tree-sitter-cpp` installed).
+- The map of a C# file with an `#if` inside a `=> …` member was invalid. Such a member now stays whole, and the file is named as partial.
+- When there is nothing to assemble, a directory that was left out no longer hides the reason. Directories left out are no longer counted as files, and `code_maps()` no longer says that nothing was written.
+- `--compress` replaces the exact body of a function, and nothing else. It lost
+  the signature of the functions written on one line, left the bodies of those
+  under an `if` or a `try`, made invalid code when a body started with a
+  decorator, and shifted everything after a form feed.
+- `--compress` works on TypeScript, C#, PHP, Ruby, Lua, Swift, Kotlin and Scala,
+  which were left whole, and on the arrow functions, closures, accessors and
+  one-line functions of all languages. R is no longer announced: its parser is
+  not published on PyPI.
+- `code_maps()` names a file of code that it can't read as text, in the map of its directory and on stderr, instead of saying nothing. It also says when it had to guess an encoding.
+- `output_file` means `output` everywhere: in a module, and in `assemble_modules()`, where a root `output_file` now gives each module its own file. `--save-config` also saves `--description`.
+
+### Docs
+
+- New `docs/SNAPSHOT_FORMAT.md`: what a snapshot holds, and how to get the files back from it without code-assembler. The specification of `modules` now describes what 4.9.0 does, and the release guide no longer installs the test package with two package indexes at once.
+- The README, `AGENTS.md` and `docs/` describe the archive of `--zip`, its manifest and `code_maps()`. In a subdirectory of a Git repository, a patch made from the archive must be applied with `git apply --directory=`: without it, Git skips it without an error. The screen gives the
+  command.
+
 ## [4.8.0] - 2026-12-24
 
 Not published on PyPI: the next version there is 4.9.0.

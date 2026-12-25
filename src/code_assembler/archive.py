@@ -572,6 +572,8 @@ def _report(result: ZipResult, found: Sources, maps, size: int, show_progress: b
         return
     print(f"\n[OK] {result.output}: {_files(result.files)}, about {result.tokens:,} tokens, "
           f"{_count(result.maps, 'map', 'maps')}, {size / (1024 * 1024):.1f}MB")
+    # Some models don't open _START_HERE.md on their own, and give back the whole archive
+    print('     Tell the model: "Read _START_HERE.md first, and follow it."')
     start = os.path.relpath(found.root)
     if start != os.curdir:  # where a patch will apply
         print(f"     The names start from {start}")

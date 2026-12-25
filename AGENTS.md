@@ -30,7 +30,7 @@ a large document:
 ---
 type: source-bundle
 generator: code-assembler-pro
-generator_version: "4.8.0"
+generator_version: "4.9.0"
 rebuild: 'pip install "code-assembler-pro>=4.8" && code-assembler --rebuild <this-file> --output-dir <dir>'
 ...
 ---
@@ -42,15 +42,6 @@ to confirm what you're looking at or how to act on it. A hidden
 `<!-- CODE_ASSEMBLER_METADATA ... -->` JSON block at the true end of the
 file is what `--rebuild` actually parses; the frontmatter is there so you
 don't have to go looking for it.
-
-**4.8.0 is on GitHub only.** Until 4.9.0 is on PyPI, `pip` finds no version for
-the `rebuild:` command, and `pip install code-assembler-pro` gives 4.7.1, which
-refuses the snapshots of 4.8. Install it this way, then run the second half of
-the command:
-
-```bash
-pip install "git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"
-```
 
 Before relying on the content, read the `## Stats` section: it names the
 files that were left out, the paths that were asked for and not found, and
@@ -107,6 +98,9 @@ directories and what is missing; `_context/maps/<directory>.md` (`_context/maps.
 offers, without the bodies of the functions; open a file before you change it or say how it works. The files listed
 under `maps_only` in `_context/MANIFEST.json` are only in the maps: don't guess their bodies. Give changes back as
 `_START_HERE.md` says, with a patch made by `git`.
+
+If you change this: some models don't open `_START_HERE.md` on their own, so the screen and the README give the user a
+sentence that sends them to it.
 
 ## Describing what a file contains
 

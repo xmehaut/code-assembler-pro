@@ -2,7 +2,7 @@
 
 > **Hand your code to an LLM as one document, and get it back intact.**
 
-![Version](https://img.shields.io/badge/version-4.8.0-blue)
+![Version](https://img.shields.io/badge/version-4.9.0-blue)
 ![Python](https://img.shields.io/badge/python-3.12%2B-blue)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
@@ -39,15 +39,6 @@ searches and reads the files by itself. Code maps can still save it some reading
 ---
 
 ## 🚀 Installation
-
-> **4.8.0 is on GitHub only.** `pip install code-assembler-pro` still gives 4.7.1, until 4.9.0. To install 4.8.0:
->
-> `pip install "git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"`
->
-> With compression: `pip install "code-assembler-pro[compress-js] @ git+https://github.com/xmehaut/code-assembler-pro@v4.8.0"`
->
-> The `rebuild` command written in a 4.8 snapshot asks PyPI for 4.8 or later, so it works from 4.9.0 on. Until then, install
-> as above.
 
 ### Standard install (no compression)
 ```bash
@@ -157,7 +148,9 @@ code-assembler .venv/lib/some_dep/ --ext py --compress --output dep_skeleton.md
 code-assembler . --ext py md --zip
 ```
 
-writes `codebase.zip`, to upload to an LLM that can open files and run commands. It holds:
+With the archive, tell the model: `Read _START_HERE.md first, and follow it.` Some models don't open that file on their own.
+
+The command writes `codebase.zip`, to upload to an LLM that can open files and run commands. It holds:
 
 - your files, byte for byte, with nothing to parse on the way;
 - `_START_HERE.md`: what to read first, and how to give changes back as a patch;
@@ -184,7 +177,10 @@ git apply --directory=path/to/subdirectory changes.patch
 
 For the lines of a file with CRLF line endings, `git apply` warns of `trailing whitespace`. It changes nothing.
 
+**If the model gives back files, or an archive, instead of a patch,** don't copy `_context/` nor `_START_HERE.md` into your project, and look at `git diff` before you commit: a file in which every line changed has lost its line endings.
+
 With `--compress`, a file of code that has a map is **only** in its map: the model knows what exists, not how it works.
+Some models describe the missing code all the same: don't rely on it.
 Documents, data and the code without a map are still there whole, and the screen names the latter.
 
 **Check what you share.** An archive holds the files as they are, secrets included. `--compress` doesn't hide them: a
@@ -490,8 +486,8 @@ code-assembler --config monorepo.json
 - `depends_on` is a list of other module names, purely declarative (no
   import analysis) — validated when the config loads: an unknown name or a
   module depending on itself fails immediately, before anything is written.
-- Every module's frontmatter gets a `siblings` list — the other modules'
-  file name, description, and token count — so an agent can decide what
+- Every module's frontmatter gets a `siblings` list — for each other module, the
+  path to its document, its description, and its token count — so an agent can decide what
   else to open without opening it first:
   ```yaml
   module: "api"

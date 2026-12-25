@@ -32,6 +32,7 @@ from .constants import (
     EMOJI
 )
 from .core import assemble_codebase, assemble_from_config
+from .utils import warn
 
 
 # Options that change what a config says: {name in the parser: key of the config}
@@ -334,6 +335,9 @@ def main() -> None:
             from .utils import copy_to_clipboard
             if copy_to_clipboard(content):
                 print(f"{EMOJI['clipboard']} Content copied to clipboard!")
+            else:  # or the user pastes what was there before
+                warn("Nothing was copied: the clipboard can't be reached. On Linux, --clip needs xclip or "
+                     "xsel. The file is written all the same.")
 
     except Exception as e:
         print(f"\n{EMOJI['error']} An error occurred: {str(e)}")

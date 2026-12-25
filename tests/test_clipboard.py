@@ -2,7 +2,9 @@
 Tests for clipboard functionality.
 """
 import unittest
+import os
 import sys
+import tempfile
 import argparse
 from io import StringIO
 from pathlib import Path
@@ -98,6 +100,24 @@ class TestClipboard(unittest.TestCase):
 
         # Vérification que la fonction de haut niveau a été appelée
         mock_copy.assert_called_once_with("# Generated Content")
+
+    @patch('code_assembler.utils.copy_to_clipboard', return_value=False)
+    def test_cli_says_when_nothing_is_copied(self, mock_copy):
+        """It said nothing, and the user pasted what was there before (AUD-064)."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+        Path("a.py").write_text("A = 1\n", encoding="utf-8")
+        screen, errors = StringIO(), StringIO()
+        with patch('sys.argv', ['code-assembler', 'a.py', '--ext', 'py', '--clip']), \
+                patch('sys.stdout', new=screen), patch('sys.stderr', new=errors):
+            main()  # no SystemExit: the exit code stays 0
+        self.assertIn("Nothing was copied: the clipboard can't be reached. On Linux, --clip needs xclip or "
+                      "xsel. The file is written all the same.", errors.getvalue())
+        self.assertNotIn("copied to clipboard", screen.getvalue())
+        self.assertTrue(Path("codebase.md").exists())
+
 
 if __name__ == '__main__':
     unittest.main()

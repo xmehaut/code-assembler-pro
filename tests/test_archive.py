@@ -315,6 +315,22 @@ class TestOnlyReadmes(ArchiveTestCase):
         self.assertFalse((self.tmp / "a.zip").exists())
 
 
+class TestWhatToTellTheModel(ArchiveTestCase):
+    SENTENCE = '     Tell the model: "Read _START_HERE.md first, and follow it."'
+
+    def test_the_screen_gives_it_under_the_first_line(self):
+        self.write("a.py")
+        self.make()
+        lines = [line for line in self.screen.getvalue().splitlines() if line]
+        first = next(i for i, line in enumerate(lines) if line.startswith("[OK]"))
+        self.assertEqual(lines[first + 1], self.SENTENCE)
+
+    def test_it_is_not_shown_without_progress(self):
+        self.write("a.py")
+        self.make(show_progress=False)
+        self.assertNotIn("Tell the model", self.screen.getvalue())
+
+
 class TestControlCharacters(ArchiveTestCase):
     def test_the_index_names_them(self):
         """`unzip` drops a line break from a name without saying it (AUD-062)."""

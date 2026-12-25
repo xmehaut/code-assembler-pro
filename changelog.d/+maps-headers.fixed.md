@@ -1,1 +1,0 @@
-The map of a C or C++ file no longer loses whole classes and namespaces. `class EXPORT Name {` was read as a function, and so were the namespaces of a `.h`, read as C: what they held was taken out as its body. A `.h` is now read as C++ when that works better (with `tree-sitter-cpp` installed).

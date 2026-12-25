@@ -23,15 +23,11 @@ else is in [Non-goals](#-non-goals).
 
 ---
 
-## 1. 🧭 Next, 4.9.0: code maps, and a zip to carry them
+## 1. 🧭 Released in 4.9.0: code maps, and a zip to carry them
 
-*All of it is on `main`; not released yet.*
-
-**Maps that can be trusted.** In 4.8.0,
-`--compress` loses some signatures and whole C++ classes, keeps some bodies, and
-leaves TypeScript, PHP and several other languages whole. A map with a missing
-signature is worse than no map: the agent concludes that the function doesn't
-exist. 4.9.0 fixes this for every language announced, and checks it in CI: on
+**Maps that can be trusted.** Until 4.8.0, `--compress` lost some signatures and whole C++ classes, kept some bodies,
+and left TypeScript, PHP and several other languages whole. A map with a missing signature is worse than no map: the
+agent concludes that the function doesn't exist. This is fixed for every language announced, and checked in CI: on
 real code for Python, on test files for each other language.
 
 **`--zip`.** An LLM with a sandbox can open an archive. It then gets:
@@ -51,7 +47,7 @@ The single Markdown file stays the default.
 
 ---
 
-## 2. 🔒 Then: protect the user
+## 2. 🔒 Next: protect the user
 
 ### 2.1 Secret scanning (`--scan-secrets`)
 
@@ -180,9 +176,6 @@ Each is a reasonable idea that would dilute the tool:
 
 Small enough for any release:
 
-- **Validate the whole config before writing** (4.9.0): an unknown key such as
-  `"extentions"` still surfaces as a cryptic error.
-- **Describe the snapshot format** in `docs/`, for other tools that read it (4.9.0).
 - **Say what `--compress` saved:** `Original: X → Compressed: Y`.
 
 ---
@@ -209,6 +202,7 @@ Small enough for any release:
 | **v4.6.1** | Metadata/truncation false-positive fixes (found by running the tool on itself) |
 | **v4.7.x** | `description`; multi-module assembly (`modules`, `depends_on`, `siblings` with token counts); table-of-contents headers for top-level paths |
 | **v4.8.x** | Reliability: unmodified files rebuilt byte for byte on every system, or named when they can't be; files added by the LLM written back; `--since` compares contents; exclusion patterns with wildcards and absolute paths, and a warning when one excludes nothing; an error instead of a silent loss; tests on Linux, Windows and macOS |
+| **v4.9.x** | Code maps that can be trusted, in every language announced; `--zip`, an archive for an LLM that opens files; `code_maps()`; the whole config checked before anything is written; the snapshot format described in `docs/` |
 
 ---
 
@@ -221,4 +215,4 @@ missed. CI now does it on every pull request, on Linux, Windows and macOS, and
 fails if a single byte differs (`.github/scripts/check_roundtrip.py`).
 
 ---
-*Last updated: December 2026 — v4.8.0*
+*Last updated: December 2026 — v4.9.0*
