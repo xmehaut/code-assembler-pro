@@ -274,7 +274,7 @@ class CodeCompressor:
         except Exception as error:  # Never crash the assembly
             return Compressed(content, f"it could not be parsed ({type(error).__name__})")
         if lang in GRAMMARS:
-            return Compressed(content, f"needs tree-sitter and {GRAMMARS[lang].pip_name}")
+            return Compressed(content, f"needs tree-sitter 0.25 or later and {GRAMMARS[lang].pip_name}")
         return Compressed(content, f"no compression for {lang or extension or 'this sort of file'}")
 
     def read(self, content: str, file_path: str) -> Reading:

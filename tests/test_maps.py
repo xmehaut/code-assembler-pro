@@ -6,8 +6,10 @@ of each other language: see .github/scripts/check_maps.py.
 import ast
 import importlib.util
 import os
+import re
 import sys
 import tempfile
+import tomllib
 import unittest
 import warnings
 from contextlib import redirect_stderr, redirect_stdout
@@ -162,11 +164,22 @@ class TestCompressedSnapshot(unittest.TestCase):
         self.assertIn("Not compressed, no compression for r: src/a.r.\n", errors)
         self.assertNotIn("ok.py", errors)
 
+    def test_the_extras_and_the_message_ask_for_the_same_tree_sitter(self):
+        """The extras accepted 0.21, which can't load any grammar of today (AUD-063)."""
+        project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+        minimums = [requirement.removeprefix("tree-sitter>=")
+                    for extra in project["project"]["optional-dependencies"].values()
+                    for requirement in extra if re.match(r"tree-sitter(?![-\w])", requirement)]
+        self.assertEqual(len(minimums), 13)
+        self.assertEqual(set(minimums), {"0.25"})
+        reason = CodeCompressor([".py"]).map("f() {}\n", "a.js").whole
+        self.assertEqual(reason, f"needs tree-sitter {minimums[0]} or later and tree-sitter-javascript")
+
     def test_a_missing_parser_is_a_reason(self):
         compressor = CodeCompressor([".py"])  # so no other parser is loaded
         for name, reason in {
-            "a.js": "needs tree-sitter and tree-sitter-javascript",
-            "a.cs": "needs tree-sitter and tree-sitter-c-sharp",
+            "a.js": "needs tree-sitter 0.25 or later and tree-sitter-javascript",
+            "a.cs": "needs tree-sitter 0.25 or later and tree-sitter-c-sharp",
             "a.r": "no compression for r", "a.rare": "no compression for .rare",
             "run": "no compression for this sort of file",
         }.items():
@@ -278,7 +291,7 @@ class TestHeaders(unittest.TestCase):
         compressor = CodeCompressor([".py"])
         for name in ("a.mts", "a.cts"):
             with self.subTest(file=name):
-                self.assertEqual(compressor.map("x\n", name).whole, "needs tree-sitter and tree-sitter-typescript")
+                self.assertEqual(compressor.map("x\n", name).whole, "needs tree-sitter 0.25 or later and tree-sitter-typescript")
 
 
 # Without the parsers, the tests below are not collected: skipped, they would be

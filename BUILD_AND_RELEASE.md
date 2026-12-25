@@ -317,8 +317,8 @@ To run it locally: `python .github/scripts/check_roundtrip.py`.
 | Rebuild fails on paths | Ensure you are testing with a file containing the Metadata Block |
 | Clipboard fails on Linux | Install `xclip` or `xsel` (`sudo apt install xclip`) |
 | `--compress` does nothing on .js | Install `pip install "code-assembler-pro[compress-js]"` |
-| `ImportError: tree_sitter` | Run `pip install tree-sitter>=0.21` (core package required) |
-| tree-sitter API error | Ensure `tree-sitter>=0.21` — v0.20 has incompatible API |
+| `ImportError: tree_sitter` | Run `pip install "tree-sitter>=0.25"` (core package required) |
+| tree-sitter API error | Run `pip install "tree-sitter>=0.25"` — older versions can't load today's grammars |
 | `--since`/`--compress`/`--description` silently ignored with `--config` | Expected if the config has a `"modules"` key — CLI overrides are rejected outright in batch mode, not silently dropped; check for that error message |
 
 ---
