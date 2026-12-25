@@ -147,20 +147,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _save_config(args: argparse.Namespace, extensions: List[str]) -> None:
-    """Save CLI arguments as a JSON config file."""
-    config = {
-        "paths": args.paths,
-        "extensions": extensions,
-        "output": args.output,
-        "recursive": args.recursive,
-        "include_readmes": args.include_readmes,
-        "max_file_size_mb": args.max_size,
-        "use_default_excludes": args.use_default_excludes,
-        "compress": args.compress,
-        "compress_level": args.compress_level,
-    }
-    if args.exclude_patterns:
-        config["exclude_patterns"] = args.exclude_patterns
+    """Save CLI arguments as a JSON config file: every option that has a key."""
+    config = {key: getattr(args, name) for name, key in _CONFIG_KEYS.items()}
+    config["extensions"] = extensions
+    # What was not given has no line
+    config = {key: value for key, value in config.items() if value not in (None, [])}
 
     with open(args.save_config, 'w', encoding='utf-8') as f:
         json.dump(config, f, indent=2, ensure_ascii=False)
@@ -208,6 +199,9 @@ def main() -> None:
             if rebuilder.missing:
                 print(f"{EMOJI['error']} {rebuilder.missing} file(s) of the snapshot are missing: "
                       "see the messages above.")
+            if rebuilder.new_not_written:
+                print(f"{EMOJI['error']} {rebuilder.new_not_written} new file(s) not written: "
+                      "see the messages above.")
             if rebuilder.unused:
                 print(f"{EMOJI['error']} {len(rebuilder.unused)} code block(s) or heading(s) not used: "
                       "see the messages above.")
@@ -216,7 +210,8 @@ def main() -> None:
                       "see the messages above.")
             if rebuilder.altered:
                 print(f"{EMOJI['error']} The metadata block was changed: see the messages above.")
-            if rebuilder.missing != 0 or rebuilder.unused or rebuilder.outside or rebuilder.altered:
+            if (rebuilder.missing != 0 or rebuilder.new_not_written or rebuilder.fewer
+                    or rebuilder.unused or rebuilder.outside or rebuilder.altered):
                 sys.exit(1)
             return
 
@@ -225,6 +220,12 @@ def main() -> None:
                 print(f"{EMOJI['error']} --save-config can't be used with --config: "
                       "edit the config file instead.")
                 sys.exit(1)
+            if args.clip:  # refused before anything is assembled
+                with open(args.config, encoding="utf-8") as config_file:
+                    if "modules" in json.load(config_file):
+                        print(f"{EMOJI['error']} --clip is not supported with a \"modules\" config.")
+                        sys.exit(1)
+
             # An option that would not be forwarded here would be ignored without
             # a word: `-x secret` would exclude nothing. A test checks them all.
             cli_overrides = {_CONFIG_KEYS[name]: value for name, value in typed_options().items()
@@ -239,9 +240,6 @@ def main() -> None:
             if isinstance(result, dict):
                 # Batch mode ("modules" in the config) — a summary, not a
                 # single content string. See core.assemble_modules().
-                if args.clip:
-                    print(f"{EMOJI['error']} --clip is not supported with a \"modules\" config.")
-                    sys.exit(1)
                 succeeded, failed = result["succeeded"], result["failed"]
                 for name, path in succeeded.items():
                     print(f"  {EMOJI['success']} {name} -> {path}")

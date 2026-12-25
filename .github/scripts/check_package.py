@@ -84,7 +84,7 @@ class Package:
         }), encoding="utf-8")
         self.run(self.command, "--config", "modules.json")
         text = (self.work / "smoke_two.md").read_text(encoding="utf-8")
-        for line in ("module: two", "depends_on: [one]", "- { module: one, file: smoke_one.md,"):
+        for line in ('module: "two"', 'depends_on: ["one"]', '- { module: "one", file: "smoke_one.md",'):
             assert line in text, f"{line!r} not in:\n{text}"
 
     def check_compress_extra(self) -> None:

@@ -5,6 +5,7 @@ Python compression via stdlib ast is always tested (no external deps).
 Tree-sitter paths are tested via mocks to avoid requiring installed parsers.
 """
 
+import importlib
 import re
 import sys
 import tomllib
@@ -264,12 +265,17 @@ class TestParserLoading(unittest.TestCase):
         if not ts_available:
             self.skipTest("tree-sitter core not installed — skipping")
 
-        # Patch only the compressor module's import_module, not the global one
-        with patch(
-            "code_assembler.compressor.importlib.import_module",
-            side_effect=ImportError("no module"),
-        ):
-            with patch("builtins.print"):  # suppress console output
+        # Hide the grammar, installed or not. `import_module` is that of
+        # everyone: the others must still be found
+        real = importlib.import_module
+
+        def without_javascript(name, *args, **kwargs):
+            if name == "tree_sitter_javascript":
+                raise ImportError("no module")
+            return real(name, *args, **kwargs)
+
+        with patch("builtins.print"):  # suppress console output
+            with patch("code_assembler.compressor.importlib.import_module", without_javascript):
                 c = CodeCompressor([".js"])
 
         self.assertNotIn("javascript", c.parsers)

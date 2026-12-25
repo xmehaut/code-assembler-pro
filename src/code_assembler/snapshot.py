@@ -95,6 +95,14 @@ def frontmatter_int(text: str, field: str) -> Optional[int]:
     return int(match.group(1)) if match else None
 
 
+def made_by(text: str) -> Tuple[int, ...]:
+    """(major, minor) of the version that the frontmatter names, or ()."""
+    frontmatter = _FRONTMATTER_RE.match(text)
+    match = frontmatter and re.search(
+        r'^generator_version: "?(\d+)\.(\d+)', frontmatter.group(), re.MULTILINE)
+    return tuple(map(int, match.groups())) if match else ()
+
+
 def has_metadata_marker(text: str) -> bool:
     return _METADATA_MARKER in text
 
@@ -217,6 +225,7 @@ class FoundContent:
     problem: Optional[str] = None
     intact: bool = False
     outside: Optional[int] = None
+    fewer: bool = False     # blocks hold its content than at the assembly
 
 
 def _marks(fence: str, hidden: bool) -> str:
@@ -404,10 +413,18 @@ class SnapshotReader:
                                for h in self._blocks)):
                     del originals[path]
             self._read_again(originals, paths)
+        # A README shows the file: with its block gone, the example is not told from it
+        fewer = {} if quoted is None else {
+            path: ((copies or {})[path], self._copies[path]) for path in originals
+            if self._copies[path] < (copies or {}).get(path, 1)}
         if self._intact.contain(self._document_start):
             self._document_start = 0  # an LLM left out the beginning of the snapshot
         found = {path: FoundContent(content, intact=True, outside=self._line_outside(header))
                  for path, (header, content) in originals.items()}
+        for path, (before_count, left) in fewer.items():
+            found[path] = replace(found[path], fewer=True, problem=(
+                f"the snapshot had {before_count} blocks with its content, and only {left} "
+                "left. Delete the file if it was removed on purpose"))
         own = {header for header, _ in originals.values()}
         for path, (header, _) in originals.items():
             end = self._closing[header].end()

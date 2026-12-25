@@ -5,12 +5,105 @@ This module defines all configuration dataclasses and validation logic.
 """
 
 import os
+from contextlib import redirect_stderr
 from dataclasses import dataclass, field
+from difflib import get_close_matches
+from io import StringIO
 from pathlib import Path
-from typing import List, Optional, Dict
+from typing import Any, List, Optional, Dict
 
 from .constants import DEFAULT_EXCLUDE_PATTERNS, DEFAULT_MAX_FILE_SIZE_MB
 from .utils import warn
+
+
+# What a config file may say, and what each key holds. Every field of
+# `AssemblerConfig` is here, or in NOT_KEYS: a test checks it.
+_TEXT, _LIST, _YES_NO, _NUMBER, _WHOLE = (
+    "a text", "a list of texts", "true or false", "a number", "a whole number")
+
+CONFIG_TYPES: Dict[str, str] = {
+    "paths": _LIST,
+    "extensions": _LIST,
+    "exclude_patterns": _LIST,
+    "exact_filenames": _LIST,
+    "output": _TEXT,
+    "output_file": _TEXT,           # another name of "output"
+    "description": _TEXT,
+    "compress_level": _TEXT,
+    "recursive": _YES_NO,
+    "include_readmes": _YES_NO,
+    "use_default_excludes": _YES_NO,
+    "truncate_large_files": _YES_NO,
+    "show_progress": _YES_NO,
+    "compress": _YES_NO,
+    "max_file_size_mb": _NUMBER,
+    "truncation_limit_lines": _WHOLE,
+    "depends_on": _LIST,            # of a module; at the root, ignored
+}
+NOT_KEYS = {"user_patterns"}        # computed
+_MAY_BE_NULL = {"exclude_patterns", "description", "depends_on"}
+
+
+def _holds(kind: str, value: Any) -> bool:
+    if kind == _TEXT:
+        return isinstance(value, str)
+    if kind == _LIST:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+    if kind == _YES_NO:  # "false", as a text, was true
+        return isinstance(value, int) and value in (0, 1)
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int if kind == _WHOLE else (int, float))
+
+
+def _check_keys(config: dict, where: str, more: tuple = ()) -> dict:
+    """The keys of a config, "output_file" under its name "output"."""
+    known = [*CONFIG_TYPES, *more]
+    for key, value in config.items():
+        if key == "since":
+            raise ValueError('"since" is an option of the command line, not a key of the config')
+        if key not in known:
+            close = get_close_matches(key, known, n=1)
+            hint = f': did you mean "{close[0]}"?' if close else ""
+            raise ValueError(f'unknown key "{key}" in {where}{hint}')
+        kind = CONFIG_TYPES.get(key)
+        if kind and not (value is None and key in _MAY_BE_NULL or _holds(kind, value)):
+            raise ValueError(f'"{key}" in {where} must be {kind}, got: {value!r}')
+    config = dict(config)
+    if "output_file" in config:
+        output = config.pop("output_file")
+        config.setdefault("output", output)
+    return config
+
+
+def check_config(data: Any) -> dict:
+    """
+    A config file as read, with all its keys checked before anything else is
+    done. Raises ValueError for an unknown key or a value of the wrong type.
+    """
+    if not isinstance(data, dict):
+        raise ValueError("the config must be an object: {...}")
+    if "modules" not in data:
+        checked = _check_keys(data, "the config")
+        checked.pop("depends_on", None)  # at the root, it means nothing
+        return checked
+    checked = _check_keys(data, "the config", ("modules",))
+    modules = data["modules"]
+    if isinstance(modules, dict):  # else: see resolve_module_configs
+        checked["modules"] = {
+            name: _check_keys(module, f'module "{name}"') if isinstance(module, dict) else module
+            for name, module in modules.items()}
+    return checked
+
+
+def check_values(name: str, module: dict) -> None:
+    """Raise the error that assembling a module would raise for its values."""
+    options = {key: value for key, value in module.items() if key not in ("output", "depends_on")}
+    try:
+        with redirect_stderr(StringIO()):  # its warnings come when it is assembled
+            AssemblerConfig(**options)
+    except ValueError as error:
+        raise ValueError(f'Module "{name}": {error}') from error
 
 
 @dataclass
@@ -65,6 +158,14 @@ class AssemblerConfig:
 
     def __post_init__(self):
         """Validate and normalize configuration after initialization."""
+        # A text would be read letter by letter, and "false" would be true
+        for name in ("paths", "extensions", "exclude_patterns", "exact_filenames"):
+            if isinstance(getattr(self, name), str):
+                raise ValueError(f"{name} must be {_LIST}, got: {getattr(self, name)!r}")
+        for name in (key for key, kind in CONFIG_TYPES.items() if kind == _YES_NO):
+            if isinstance(getattr(self, name), str):
+                raise ValueError(f"{name} must be {_YES_NO}, got: {getattr(self, name)!r}")
+        self.exclude_patterns = list(self.exclude_patterns or [])
         if not self.paths:
             raise ValueError("At least one path must be specified")
         if not self.extensions:
@@ -174,6 +275,7 @@ class CodebaseStats:
     largest_file: Optional[tuple] = None
     max_depth: int = 0
     skipped_files: List[str] = field(default_factory=list)
+    skipped_directories: int = 0    # how many of them are not files
     doubtful_files: List[str] = field(default_factory=list)
     whole_files: List[str] = field(default_factory=list)  # that --compress left as they are
     partial_files: List[str] = field(default_factory=list)  # where it may have left bodies
@@ -192,10 +294,11 @@ class CodebaseStats:
             self.files_by_ext[extension] = 0
         self.files_by_ext[extension] += 1
 
-    def skip_file(self, path: str, reason: str = ""):
-        """A file left out. `path` is shown in the snapshot, which is
+    def skip_file(self, path: str, reason: str = "", directory: bool = False):
+        """A file or directory left out. `path` is shown in the snapshot, which is
         shared: it must be relative, and `reason` must not hold another."""
         self.skipped_files.append(f"`{path}`" + (f": {reason}" if reason else ""))
+        self.skipped_directories += directory
 
     def doubt_file(self, path: str, reason: str):
         """A file whose text may be wrong. Same rule as `skip_file`."""
@@ -308,8 +411,7 @@ def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
     # that a config accepted on Linux works there too.
     writers: Dict[str, str] = {}
     for name, effective in resolved.items():
-        # assemble_modules(), called with a root "output_file", gives it to all
-        output = str(effective.get("output_file") or effective["output"])
+        output = str(effective["output"])
         other = writers.setdefault(os.path.realpath(output).casefold(), name)
         if other != name:
             raise ValueError(

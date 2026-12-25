@@ -232,7 +232,7 @@ class CodebaseAssembler:
             for key, reason in list(self.walker.left_out.items())[reported:]:
                 if reason != "permission denied":
                     warn(f"{key}: left out of the snapshot: {reason}.")
-                self.stats.skip_file(key, reason)
+                self.stats.skip_file(key, reason, key in self.walker.directories_left_out)
                 reported += 1
 
         for found in self.walker.walk(paths):
@@ -310,7 +310,9 @@ class CodebaseAssembler:
 
         document = frontmatter + header + "\n\n" + full_content
         reader = SnapshotReader(document, lambda key, text: hash(text) == self._contents[key])
-        reader.read(list(self._contents))
+        for key, content in reader.read(list(self._contents)).items():
+            if content.text is None:  # one that was compressed or cut is not intact
+                warn(f"{_on_one_line(key)}: --rebuild can't read it back from this snapshot.")
         metadata_block = self.formatter.generate_metadata_block(
             self.toc_entries, reader.quoted, reader.copies, reader.blocks)
 
@@ -330,6 +332,12 @@ class CodebaseAssembler:
         print(f"   {EMOJI['target']} Tokens: ~{format_number(self.stats.estimated_tokens)}")
         if self.config.compress:
             print(f"   {EMOJI['recycle']} Compression: {self.config.compress_level}")
+
+
+def _on_one_line(name: str) -> str:
+    """A name may hold a line ending: a message is one line."""
+    return re.sub("[\\x00-\\x1f\\x7f-\\x9f\u2028\u2029]",
+                  lambda found: found.group().encode("unicode_escape").decode(), name)
 
 
 def assemble_codebase(
@@ -372,6 +380,15 @@ def _assemble_to_file(assembler: CodebaseAssembler) -> str:
     if config.show_progress:
         print(f"\n{EMOJI['floppy']} Saved: {config.output_file}\n")
     return content
+
+
+def _path_between(output: str, other: str) -> str:
+    """The way from a file to another one, with "/", as a link has it."""
+    try:
+        relative = os.path.relpath(other, os.path.dirname(output) or os.curdir)
+    except ValueError:  # on another drive of Windows
+        relative = os.path.basename(other)
+    return relative.replace(os.sep, "/")
 
 
 def _write_output(path: str, content: str) -> None:
@@ -423,10 +440,13 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         {"succeeded": {module_name: output_path, ...},
          "failed":    {module_name: error_message, ...}}
     """
-    from .config import resolve_module_configs
+    from .config import check_config, check_values, resolve_module_configs
     from .formatters import MarkdownFormatter
 
+    config_data = check_config(config_data)
     resolved = resolve_module_configs(config_data)  # raises on any static error
+    for name, module_config in resolved.items():
+        check_values(name, module_config)
 
     succeeded: Dict[str, str] = {}
     failed: Dict[str, str] = {}
@@ -491,7 +511,7 @@ def assemble_modules(config_data: dict) -> Dict[str, Dict[str, str]]:
         siblings = [
             {
                 "module": other,
-                "file": os.path.basename(other_info["output"]),
+                "file": _path_between(info["output"], other_info["output"]),
                 "description": other_info["description"],
                 "tokens": other_info["tokens"],
             }
@@ -540,12 +560,8 @@ def assemble_from_config(
     with open(config_file, 'r', encoding='utf-8') as f:
         config_data = json.load(f)
 
-    # Normalise output key
-    if 'output_file' in config_data and 'output' not in config_data:
-        config_data['output'] = config_data.pop('output_file')
-    elif 'output_file' in config_data:
-        config_data.pop('output_file')
-
+    from .config import check_config
+    config_data = check_config(config_data)
     if "modules" in config_data:
         # §11: delta mode is not meaningful across a batch of N independent
         # snapshots — refuse explicitly rather than guessing which module

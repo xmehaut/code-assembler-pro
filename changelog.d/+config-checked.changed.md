@@ -1,0 +1,1 @@
+The whole config, every module included, is checked before anything is written: an unknown key, a value of the wrong type or invalid, `"since"`, and `--clip` with `"modules"` are errors. **A config that had `"recursive": "false"`, or another text where true or false is expected, is now refused: it was read as true.** A text in place of a list is refused too, from Python as well.

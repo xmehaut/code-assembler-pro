@@ -138,8 +138,10 @@ class TestAlteredMetadata(MetadataTestCase):
         self.assertEqual(metadata["check"], metadata_check(metadata))
         for key in ("check", "formats", "hashes"):
             del metadata[key]
+        document = re.sub(r'(?m)^generator_version: ".*"$', 'generator_version: "4.7.1"',
+                          snapshot[:start], count=1)
         files, messages, code = self.rebuild(
-            f"{snapshot[:start]}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->")
+            f"{document}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->")
         self.assertEqual((list(files), messages, code), (["src/a.py"], [], 0))
 
 

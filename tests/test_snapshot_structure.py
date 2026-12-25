@@ -242,10 +242,15 @@ class TestEditedSnapshots(SnapshotTestCase):
         readme = f"# App\n\n---\n\n### `p/src/app.py`\n\n```python\n{APP}\n```\n\nEnd.\n"
         files = {"README.md": readme, "src/app.py": APP}
         snapshot = self._assemble(files, extensions=[".py"])
-        for edited in (snapshot, snapshot.replace(readme, "# App\n", 1),
-                       snapshot.replace("End.", "The end.", 1)):
+        # Taking the example out of the README looks like removing the file:
+        # the block that is left may be its example. It is written, and said
+        for edited, warned in ((snapshot, False), (snapshot.replace(readme, "# App\n", 1), True),
+                               (snapshot.replace("End.", "The end.", 1), False)):
             rebuilt, messages, differing = self._rebuild(edited)
-            self.assertEqual((rebuilt, messages, differing), ({"src/app.py": APP}, [], []))
+            self.assertEqual((rebuilt, differing), ({"src/app.py": APP}, []))
+            self.assertEqual(messages, [
+                "Warning: p/src/app.py: the snapshot had 2 blocks with its content, and only 1 "
+                "left. Delete the file if it was removed on purpose."] if warned else [])
 
     def test_a_file_left_out_by_the_llm_is_not_replaced_by_an_example(self):
         """The guide is edited too, so its hash no longer says that what it
@@ -403,8 +408,10 @@ class TestSinceAndMetadata(SnapshotTestCase):
             "CHANGELOG.md": "- `<!-- CODE_ASSEMBLER_METADATA -->`\n", "src/app.py": APP})
         start, metadata = find_metadata(snapshot)
         del metadata["formats"], metadata["hashes"], metadata["check"]
+        document = re.sub(r'(?m)^generator_version: ".*"$', 'generator_version: "4.7.1"',
+                          snapshot[:start], count=1)
         rebuilt, messages, differing = self._rebuild(
-            f"{snapshot[:start]}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->")
+            f"{document}<!-- CODE_ASSEMBLER_METADATA\n{json.dumps(metadata)}\n-->")
         self.assertEqual(set(rebuilt), {"CHANGELOG.md", "src/app.py"})
         self.assertEqual(rebuilt["src/app.py"].replace("\r\n", "\n"), APP)
         self.assertEqual((messages, differing), ([], []))

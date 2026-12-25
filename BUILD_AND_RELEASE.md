@@ -229,12 +229,18 @@ Only two things are left to check, that a local file can't show:
 python -m venv test_install
 test_install\Scripts\activate        # Linux/macOS: source test_install/bin/activate
 
+# The released version, from PyPI, for its dependencies
+pip install code-assembler-pro
+# Then the new one, from TestPyPI, and nothing else from there
 pip install --index-url https://test.pypi.org/simple/ \
-            --extra-index-url https://pypi.org/simple/ \
-            code-assembler-pro==X.Y.Z
+            --no-deps --force-reinstall code-assembler-pro==X.Y.Z
 
 code-assembler --version             # X.Y.Z
 ```
+
+Never give pip both indexes at once: it takes a dependency from whichever has
+the highest version, and anyone can upload a package of that name to TestPyPI.
+If this version adds a dependency, install it from PyPI too.
 
 ---
 

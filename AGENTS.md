@@ -211,6 +211,10 @@ template outside of `package-data`, an undeclared dependency) is checked by
 
 **CLI + `--config`: overrides must be forwarded explicitly — except for a
 `modules` config, where they're rejected outright.**
+A config file is checked as a whole (`config.check_config`) before anything is read
+or written: a new field of `AssemblerConfig` goes in `CONFIG_TYPES`, and a test
+fails if it doesn't.
+
 With `--config`, an option of the command line applies on top of the JSON
 only if it is forwarded to `assemble_from_config`. `-x` was not: `--config
 c.json -x secret` excluded nothing, without a word. So `_CONFIG_KEYS`

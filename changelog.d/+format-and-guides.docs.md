@@ -1,0 +1,1 @@
+New `docs/SNAPSHOT_FORMAT.md`: what a snapshot holds, and how to get the files back from it without code-assembler. The specification of `modules` now describes what 4.9.0 does, and the release guide no longer installs the test package with two package indexes at once.

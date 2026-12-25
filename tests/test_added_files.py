@@ -137,7 +137,8 @@ class TestNewFilesNotWritten(AddedFilesTestCase):
     def assert_not_written(self, snapshot, path, reason):
         files, messages = self.rebuild(snapshot)
         self.assertEqual({k: v for k, v in files.items() if k in FILES}, FILES)
-        self.assertEqual((self.rebuilder.new, self.rebuilder.missing), ([], 1))
+        self.assertEqual((self.rebuilder.new, self.rebuilder.missing), ([], 0))
+        self.assertEqual(self.rebuilder.new_not_written, 1)
         self.assertEqual(len(messages), 1)
         self.assertIn(path, messages[0])
         self.assertIn(reason, messages[0])
@@ -231,7 +232,7 @@ class TestQuotesAreNotNewFiles(AddedFilesTestCase):
         snapshot = self.insert(
             self.assemble({**FILES, "src/README.md": self.README}), block("src/example.py"))
         files, messages = self.rebuild(snapshot)
-        self.assertEqual((files, self.rebuilder.missing), (FILES, 1))
+        self.assertEqual((files, self.rebuilder.missing, self.rebuilder.new_not_written), (FILES, 0, 1))
         self.assertIn("src/example.py", messages[0])
         self.assertIn("example that a README", messages[0])
 

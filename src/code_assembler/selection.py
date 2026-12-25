@@ -43,6 +43,7 @@ class SourceWalker:
         self._snapshot = {self._identity(snapshot), self._real(snapshot)} if snapshot else set()
         self.outputs_met: List[str] = []    # keys of those the last walk left out
         self._met: Set[Hashable] = set()    # the same, as file and name
+        self.directories_left_out: Set[str] = set()     # their keys in `left_out`
         # The directories being walked, and those that hold them
         self._holding: Set[Hashable] = set()
         self.left_out: Dict[str, str] = {}  # {key: reason}, met by the last walk
@@ -88,6 +89,7 @@ class SourceWalker:
         """
         self._seen, self._excluded_names, self.left_out = set(), [], {}
         self.outputs_met, self._met = [], set()
+        self.directories_left_out = set()
         for path in paths:
             self._walk_from(path)
             if os.path.isfile(path):
@@ -129,9 +131,10 @@ class SourceWalker:
             (useless if should_exclude(pattern, others) else unused).append(pattern)
         return unused
 
-    def why_nothing(self, left_out: Iterable[str] = ()) -> str:
+    def why_nothing(self, left_out: Iterable[str] = (), writes: bool = True) -> str:
         """Why there is no file to assemble, with the paths as they were given.
-        `left_out` names the files that were found and could not be taken."""
+        `left_out` names what was found and could not be taken. `writes` is
+        False if there was nothing to write anyway."""
         walked = [path for path in self.config.paths if path not in self.not_used]
         left_out = list(left_out)
 
@@ -139,15 +142,17 @@ class SourceWalker:
             return ", ".join(items[:5]) + (f" and {len(items) - 5} more" if len(items) > 5 else "")
 
         reasons = [f'"{path}" {reason}' for path, reason in self.not_used.items()]
-        if left_out:
-            reasons.append(f"left out: {some(left_out)}")
-        elif walked:
+        # A directory left out may hold nothing asked for: it doesn't say why
+        if walked and len(left_out) == len(self.directories_left_out):
             reason = (f"no {some(self.config.extensions + self.config.exact_filenames)} file in "
                       + some([f'"{path}"' for path in walked]))
             if self._excluded_names:
                 reason += f" (excluded: {some(self._excluded_names)})"
             reasons.append(reason)
-        return f"No file to assemble, so nothing was written: {'; '.join(reasons)}"
+        if left_out:
+            reasons.append(f"left out: {some(left_out)}")
+        nothing = ", so nothing was written" if writes else ""
+        return f"No file to assemble{nothing}: {'; '.join(reasons)}"
 
     def _walk_from(self, path: str) -> None:
         """Start from one of the paths given."""
@@ -199,6 +204,8 @@ class SourceWalker:
         if readable(key) == key:
             return True
         self.left_out[readable(key)] = "its name is not UTF-8"
+        if os.path.isdir(path):
+            self.directories_left_out.add(readable(key))
         return False
 
     def _can_be_taken(self, path: str) -> bool:
@@ -271,6 +278,7 @@ class SourceWalker:
                     # It is, or holds, one being walked: it would be followed for ever
                     if self._identity(str(item)) in self._holding:
                         self.left_out[self.key(str(item))] = "a link to a directory it is in"
+                        self.directories_left_out.add(self.key(str(item)))
                     elif self._is_new(str(item)):
                         entered = self._enter(self._real(str(item)))
                         yield Found("directory", str(item), self.key(str(item)), depth)
@@ -278,3 +286,4 @@ class SourceWalker:
                         self._holding.difference_update(entered)
         except PermissionError:
             self.left_out[self.key(str(current_path))] = "permission denied"
+            self.directories_left_out.add(self.key(str(current_path)))
