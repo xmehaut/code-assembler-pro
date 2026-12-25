@@ -55,6 +55,8 @@ class CodebaseAssembler:
         self.since_filter: Optional[Set[str]] = None
         self.deleted_files: Set[str] = set()
         self.stats = CodebaseStats()
+        # {key: "map" or "cut", of the files whose text here is not all of them}
+        self._partial: Dict[str, str] = {}
         self._assembled: Set[str] = set()  # absolute paths, of the files of the document
         self.toc_entries: List[FileEntry] = []
         self.content_buffer: List[str] = []
@@ -144,6 +146,11 @@ class CodebaseAssembler:
                 is_map = not compressed.whole
                 self._report_compression(file_path, compressed.whole, compressed.partial)
         is_whole = content == source.text and file_format.get("eol") != "mixed"
+        # A file without functions is its own map, and is not partial
+        if is_truncated:
+            self._partial[key] = "cut"
+        elif content != source.text:
+            self._partial[key] = "map"
 
         line_count = count_lines(content)
         md_block = self.formatter.format_file_block(
@@ -301,7 +308,9 @@ class CodebaseAssembler:
         archi_data = analyzer.analyze_data()
         architecture_md = self.formatter.render("components/architecture.md.j2", archi_data)
 
-        header = self.formatter.generate_header(self.stats, self.config, toc, architecture_md)
+        header = self.formatter.generate_header(
+            self.stats, self.config, toc, architecture_md,
+            compressed=list(self._partial.values()).count("map"))
         if delta_summary:
             header = header.replace("---", f"{delta_summary}\n\n---", 1)
 
@@ -322,7 +331,7 @@ class CodebaseAssembler:
                 warn(f"{_on_one_line(key)}: --rebuild can't read it back from this snapshot.")
         metadata_block = self.formatter.generate_metadata_block(
             self.toc_entries, reader.quoted, reader.copies, reader.blocks,
-            deleted=sorted(self.deleted_files))
+            deleted=sorted(self.deleted_files), partial=self._partial)
 
         if self.config.show_progress:
             self._print_summary()

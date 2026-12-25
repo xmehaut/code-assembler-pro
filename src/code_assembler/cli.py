@@ -211,7 +211,7 @@ def main() -> None:
             if rebuilder.altered:
                 print(f"{EMOJI['error']} The metadata block was changed: see the messages above.")
             if (rebuilder.missing != 0 or rebuilder.new_not_written or rebuilder.fewer
-                    or rebuilder.unused or rebuilder.outside or rebuilder.altered):
+                    or rebuilder.partial or rebuilder.unused or rebuilder.outside or rebuilder.altered):
                 sys.exit(1)
             return
 

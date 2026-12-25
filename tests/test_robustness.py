@@ -190,6 +190,7 @@ class TestCliRebuildErrorDisplay(unittest.TestCase):
         mock_rebuilder.unused = []
         mock_rebuilder.outside = []
         mock_rebuilder.altered = False
+        mock_rebuilder.partial = []
         mock_rebuilder.new_not_written = 0
         mock_rebuilder.fewer = []
 

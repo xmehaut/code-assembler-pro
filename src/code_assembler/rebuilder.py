@@ -51,6 +51,8 @@ class CodebaseRebuilder:
         self.missing: Optional[int] = None
         # Files added since the assembly that were not written
         self.new_not_written = 0
+        # Files of the snapshot not written because it only holds a part of them
+        self.partial: List[str] = []
         # Files found intact, in fewer blocks than at the assembly: one may
         # be gone, and the one that is left an example of it
         self.fewer: List[str] = []
@@ -302,6 +304,7 @@ class CodebaseRebuilder:
         """
         self.missing = None
         self.new_not_written = 0
+        self.partial = []
         self.fewer = []
         self.unused = []
         self.outside = []
@@ -318,6 +321,10 @@ class CodebaseRebuilder:
         targets = without_common_climb(contents, added) if formats is not None else {}
         created_count = 0
         errors = []
+        # Writing one of these over its file would destroy code. A 4.8
+        # snapshot doesn't say which they are.
+        partial = self.metadata.get("partial")
+        partial = partial if isinstance(partial, dict) else {}
         self.differing = []
         self.new = []
         self._written = {}
@@ -333,6 +340,10 @@ class CodebaseRebuilder:
                 errors.append(f"{found.problem} for: {rel_path}"
                               if found.problem == "Content not found"
                               else f"Not written: {rel_path}. {found.problem}.")
+                continue
+
+            if rel_path in partial and not is_new:
+                self.partial.append(rel_path)
                 continue
 
             target = targets.get(rel_path, rel_path)
@@ -402,6 +413,14 @@ class CodebaseRebuilder:
             except Exception as e:
                 errors.append(f"Failed to write {rel_path}: {str(e)}")
 
+        for is_map, holds in ((True, "their map (--compress)"), (False, "their first lines")):
+            names = [path for path in self.partial if (partial[path] == "map") == is_map]
+            if names:
+                more = f" and {len(names) - 10} more" if len(names) > 10 else ""
+                errors.append(
+                    f"{len(names)} file(s) not written, the snapshot holds only {holds}: "
+                    f"{', '.join(names[:10])}{more}")
+
         for block in self.unused:
             errors.append(self._describe(block))
 
@@ -418,7 +437,8 @@ class CodebaseRebuilder:
         # Only the files of the snapshot: those added are counted apart
         self.new_not_written = len(added) - len(self.new)
         # An LLM may have counted the files it added in "files:", or not
-        self.missing = max(announced - len(added), len(contents)) - (created_count - len(self.new))
+        self.missing = (max(announced - len(added), len(contents))
+                        - (created_count - len(self.new)) - len(self.partial))
         if self.altered:
             errors.append(
                 "The metadata block at the end of the snapshot was changed since the assembly. "
