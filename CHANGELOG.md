@@ -18,7 +18,7 @@ a config start with **Breaking:**.
 - `--compress-level summaries`: only the first line of each docstring is kept, in
   Python. It takes the place of `docstrings_only`, which never did anything, and is
   still accepted, with a warning.
-- `--zip`, or `"zip": true` in a config, writes that archive from the command line (`codebase.zip` by default). With `--compress`, a file of code that has a map is only in its map. A `modules` config gives one archive for all its modules.
+- `--zip`, or `"zip": true` in a config, writes an archive for an LLM that can open files (`codebase.zip` by default). With `--compress`, a file of code that has a map is only in its map. A `modules` config gives one archive for all its modules.
   In a subdirectory of a Git repository, the screen says how to apply a
   patch there.
 - `.mts` and `.cts` files are TypeScript: they have a map, and their code blocks their language.
@@ -35,6 +35,8 @@ a config start with **Breaking:**.
 - **Breaking:** `--rebuild` no longer writes a file of which the snapshot only holds a part, its map (`--compress`) or its first lines (too large). It names them and ends with code 1. It used to replace the file with its signatures, and end with code 0. The snapshot says which files these are, in its header and in its metadata block (`partial`). Snapshots made before are rebuilt as before.
 - **Breaking:** in `siblings`, `file` is now the path from the document to that of the sibling, such as `../core/codebase.md`, not its name alone.
 - **Breaking:** the whole config, every module included, is checked before anything is written: an unknown key, a value of the wrong type or invalid, `"since"`, and `--clip` with `"modules"` are errors. A config that had `"recursive": "false"`, or another text where true or false is expected, is now refused: it was read as true. A text in place of a list is refused too, from Python as well.
+- **Breaking:** in the frontmatter of a batch, the names of modules and files, and the descriptions, are now quoted: a YAML parser reads them back as they are, whether they are `yes`, `a: b` or hold an emoji. A script that reads these lines without a YAML parser finds `module: "api"`, no longer `module: api`.
+- The `compress-*` extras ask for tree-sitter 0.25 or later, which `pip` installs: the grammars published today can't be loaded by older versions.
 - A delta gives the deleted files by their whole path, 50 at most in its header and all of them in its metadata block (`deleted`). "Added" only counts files that are in the delta: a file that the snapshot had left out was announced as added every time, and "No changes detected" never appeared again.
 - When `--since` finds the files of the snapshot in another directory than the current one, the delta says so, and no longer "No changes detected".
 
@@ -46,6 +48,7 @@ a config start with **Breaking:**.
   named from no longer says that they are not under one directory. The
   README says that `--rebuild` doesn't write truncated or compressed files.
 - A file whose name is not UTF-8 is left out and named. One such file made the whole assembly fail, and emptied the previous output.
+- `--clip` says on stderr when nothing was copied, as on Linux without `xclip` or `xsel`. It said nothing.
 - A function whose closing brace is missing, or is found too late by the parser, no longer takes the following ones out of the map: its body stays, and the file is named as partial.
 - A link to a directory that holds it is not followed any more, and is named: `src/loop -> ..` put the same files in the snapshot dozens of times.
 - A name that the output can't write, such as a Japanese one when the output
@@ -54,7 +57,6 @@ a config start with **Breaking:**.
 - An error while writing no longer damages the previous output: the new one is written beside it, then put in its place, with the same permissions.
   An output that can't be replaced, such as a file mounted alone in a container, is written in place.
 - An output that can't be a file (empty, `out/`, `.`, a directory) is refused before anything is assembled, and in a batch before the first module is written. `-o ""` left the snapshot in a `.tmp` file next to the current directory.
-- In the frontmatter of a batch, the names of modules and files, and the descriptions, are now quoted: a YAML parser reads them back as they are, whether they are `yes`, `a: b` or hold an emoji.
 - The assembly names a file that `--rebuild` won't be able to read back. `--rebuild` recognizes a 4.8 snapshot stripped of its checks, and says that it was changed. It counts a file added since and not written apart from the files of the snapshot that are missing.
 - The assembly says when `--rebuild` will refuse files: some are outside the current directory and others are not (`. ../shared`). A module with an empty name is refused. `"exact_filenames": null` is accepted again, as in 4.8.0; other `null` values such as `"recursive": null` stay refused.
 - The file being written is never assembled, in a batch those of all the modules, and neither is the snapshot given to `--since`: it is named under *Stats*. Run twice in a directory with its `.md` files, the second snapshot held the first one, and `--since` listed the old snapshot as added.

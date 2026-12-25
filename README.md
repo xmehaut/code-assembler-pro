@@ -180,6 +180,7 @@ For the lines of a file with CRLF line endings, `git apply` warns of `trailing w
 **If the model gives back files, or an archive, instead of a patch,** don't copy `_context/` nor `_START_HERE.md` into your project, and look at `git diff` before you commit: a file in which every line changed has lost its line endings.
 
 With `--compress`, a file of code that has a map is **only** in its map: the model knows what exists, not how it works.
+Some models describe the missing code all the same: don't rely on it.
 Documents, data and the code without a map are still there whole, and the screen names the latter.
 
 **Check what you share.** An archive holds the files as they are, secrets included. `--compress` doesn't hide them: a
@@ -485,8 +486,8 @@ code-assembler --config monorepo.json
 - `depends_on` is a list of other module names, purely declarative (no
   import analysis) — validated when the config loads: an unknown name or a
   module depending on itself fails immediately, before anything is written.
-- Every module's frontmatter gets a `siblings` list — the other modules'
-  file name, description, and token count — so an agent can decide what
+- Every module's frontmatter gets a `siblings` list — for each other module, the
+  path to its document, its description, and its token count — so an agent can decide what
   else to open without opening it first:
   ```yaml
   module: "api"
