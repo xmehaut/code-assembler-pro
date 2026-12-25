@@ -23,6 +23,9 @@ All have the same layout.
 The document is UTF-8, with LF line endings. A tool may have converted them (Git, an editor): convert CRLF and CR to LF
 before reading. The line endings of the source files are recorded in the metadata, not in the text.
 
+**Only LF ends a line.** U+2028, U+2029, U+0085, form feed and the like are content: don't split the document with a
+function that knows them as line breaks.
+
 In this order:
 
 1. A YAML frontmatter between two `---` lines.
@@ -55,6 +58,16 @@ print("hello")
   (after spaces or tabs). So the first line made of exactly the same fence ends the block.
 - The content is everything between the opening line and the line break that precedes the closing fence. A file that
   ends with a line break therefore shows a blank line before the closing fence.
+
+Two cases, with the fences written `~~~` here so that they can be shown:
+
+| File | Block, between the opening and the closing fence |
+|---|---|
+| Empty | one empty line |
+| `x = 1`, without a final line break | the line `x = 1`, and nothing else |
+
+A key that holds a backtick or a line break can't be read back from its heading: don't look for it, and say that the
+file is not given back. The assembly names such a file.
 
 A directory has a heading of the same shape, whose name ends with `/`, and no block.
 
@@ -90,6 +103,8 @@ The document ends with a comment that tells whoever edits it to copy the block u
 -->
 ```
 
+The block is exactly: `<!-- CODE_ASSEMBLER_METADATA`, a line break, the JSON object, a line break, `-->`.
+
 The words `CODE_ASSEMBLER_METADATA` may also appear in the files themselves. To find the block, try each occurrence from
 the **end** of the document: it is the first one followed by a JSON object that has a `files` object.
 
@@ -98,11 +113,13 @@ the **end** of the document: it is the first one followed by a JSON object that 
 | `version` | the version that wrote the snapshot |
 | `generated_at` | local date and time of the assembly |
 | `files` | `{key: modification date, to the minute}`, or `""` if unknown. **The list of the files.** |
-| `hashes` | `{key: "sha256:<hex>"}`, of the bytes of the source file |
+| `hashes` | `{key: "sha256:<hex>"}`, of the bytes of the source file. Every key of `files` has one |
 | `formats` | `{key: format}`, only for the files that are not UTF-8 with LF line endings |
 | `quoted` | optional. Keys of the file headings that are examples inside a README, with repetitions |
 | `copies` | optional. `{key: number of blocks that hold its content}`, when it is not one |
 | `blocks` | optional. Space-separated digests of the code blocks that belong to no file (see §4) |
+| `partial` | optional. `{key: "map" or "cut"}`: the block is not all of the file, only its signatures and docstrings (`--compress`) or its first lines. Take any other value as `"cut"` |
+| `deleted` | optional, in a delta. Sorted keys of the files of the previous snapshot that are gone |
 | `check` | hash of the rest of the block |
 
 `check` is `sha256:` followed by the SHA-256 of the block without `check`, written as JSON with its keys sorted at every
@@ -123,7 +140,8 @@ The text of a block is the file with its line endings turned into LF. The entry 
 ## 3. Reading an unmodified snapshot
 
 1. Read the document as UTF-8 and convert CRLF and CR to LF.
-2. Find the metadata block (§2.4). The files to get are the keys of `files`. Ignore everything from the block on.
+2. Find the metadata block (§2.4). The files to get are the keys of `files`, but for those of `partial`: their bytes
+   are not in the snapshot. Ignore everything from the guard line on.
 3. For each key, look for the headings that hold it: lines made of one or more `#`, a space, the key in backticks, and
    nothing else. Keep those followed, after at most one blank line, by a line of three or more backticks, possibly with
    a language.
@@ -137,7 +155,7 @@ The text of a block is the file with its line endings turned into LF. The entry 
 6. **Keep the candidate whose bytes have the SHA-256 of `hashes`.** This is what tells the file from an example of it in
    a README or in another document.
 
-No candidate has the hash when the file was compressed or cut, had mixed line endings, or was edited. Its bytes can't be
+No candidate has the hash when the file had mixed line endings or was edited. Its bytes can't be
 had from this snapshot: say so, and don't write a candidate as if it were the file. `--rebuild` writes such a file from
 the structure of the document, and reports it.
 
@@ -152,6 +170,7 @@ An edited snapshot can't be checked by hash, so only its structure is left. `--r
   end of the block is not clear (a code block added inside it without a longer fence);
 - writes a **new file**, given as a heading and a block with a path that is not in `files` or `quoted`, without ever
   replacing another file of the output directory;
+- doesn't write a file of `partial`, even if its block was edited, and names it;
 - reports a file of `files` that has no block any more, and never deletes anything;
 - reports the code blocks and headings that belong to no file and were not there at the assembly, using `blocks`. An LLM
   may have added a file with the wrong heading;
@@ -159,7 +178,7 @@ An edited snapshot can't be checked by hash, so only its structure is left. `--r
 - reads fences hidden by an invisible character (zero-width space and the like), which some LLMs write to nest blocks;
 - compares `check`, and the `files` count of the frontmatter, with what it finds.
 
-It exits with code 1 when a file of the snapshot is missing, a new file is not written, a block is not used, a file was
+It exits with code 1 when a file of the snapshot is missing or partial, a new file is not written, a block is not used, a file was
 found outside the snapshot, a file has fewer copies than at the assembly, or the metadata block was changed. A modified
 file is listed, and is not an error.
 

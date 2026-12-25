@@ -41,7 +41,7 @@ CONFIG_TYPES: Dict[str, str] = {
     "depends_on": _LIST,            # of a module; at the root, ignored
 }
 NOT_KEYS = {"user_patterns"}        # computed
-_MAY_BE_NULL = {"exclude_patterns", "description", "depends_on"}
+_MAY_BE_NULL = {"exclude_patterns", "exact_filenames", "description", "depends_on"}
 
 
 def _holds(kind: str, value: Any) -> bool:
@@ -166,6 +166,7 @@ class AssemblerConfig:
             if isinstance(getattr(self, name), str):
                 raise ValueError(f"{name} must be {_YES_NO}, got: {getattr(self, name)!r}")
         self.exclude_patterns = list(self.exclude_patterns or [])
+        self.exact_filenames = list(self.exact_filenames or [])
         if not self.paths:
             raise ValueError("At least one path must be specified")
         if not self.extensions:
@@ -362,6 +363,8 @@ def resolve_module_configs(config_data: dict) -> Dict[str, dict]:
 
     resolved: Dict[str, dict] = {}
     for name, module_conf in modules.items():
+        if not name:  # it would have no "module" key, and be nobody's sibling
+            raise ValueError("a module must have a name")
         if not isinstance(module_conf, dict):
             raise ValueError(f'Module "{name}" must be a config object')
         if "/" in name or "\\" in name:

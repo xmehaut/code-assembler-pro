@@ -21,6 +21,7 @@ from .file_io import (
     read_source_head,
 )
 from .formatters import MarkdownFormatter
+from .paths import without_common_climb
 from .selection import Found, SourceWalker
 from .snapshot import SnapshotReader, frontmatter_int
 from .utils import (
@@ -329,6 +330,14 @@ class CodebaseAssembler:
         for key, content in reader.read(list(self._contents)).items():
             if content.text is None:  # one that was compressed or cut is not intact
                 warn(f"{_on_one_line(key)}: --rebuild can't read it back from this snapshot.")
+        # The "../" that all the keys share are dropped by --rebuild, not others
+        keys = list(self._contents)
+        outside = [key for key, target in without_common_climb(keys).items()
+                   if target.startswith("../")]
+        if outside:
+            warn(f"{len(outside)} file(s) outside the current directory, such as "
+                 f"{_on_one_line(outside[0])}: --rebuild refuses them. Assemble from a "
+                 "directory that holds them all.")
         metadata_block = self.formatter.generate_metadata_block(
             self.toc_entries, reader.quoted, reader.copies, reader.blocks,
             deleted=sorted(self.deleted_files), partial=self._partial)
