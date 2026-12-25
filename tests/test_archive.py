@@ -123,7 +123,8 @@ class TestEntries(ArchiveTestCase):
         source = str(Path(archive.__file__).parent.parent)
         for seed in ("1", "2"):
             subprocess.run([sys.executable, "-c", script.format(seed)], check=True, capture_output=True,
-                           env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": source})
+                           env={**os.environ, "PYTHONHASHSEED": seed, "PYTHONPATH": os.pathsep.join(
+                               filter(None, [source, os.environ.get("PYTHONPATH")]))})
         self.assertEqual((self.tmp / "1.zip").read_bytes(), (self.tmp / "2.zip").read_bytes())
 
     def test_paths_that_name_the_same_files_give_the_same_archive(self):
@@ -488,8 +489,10 @@ class TestThePatch(GitTestCase):
         """The bash of Git for Windows, not the one of WSL."""
         if os.name != "nt":
             return shutil.which("bash")
-        beside = Path(shutil.which("git")).resolve().parent.parent / "bin" / "bash.exe"
-        return str(beside) if beside.exists() else None
+        for above in Path(shutil.which("git")).resolve().parents:
+            if (above / "bin" / "bash.exe").exists():
+                return str(above / "bin" / "bash.exe")
+        return None
 
     def change_and_patch(self, autocrlf, attributes, first=True, between=False, below=False):
         root = Path(tempfile.mkdtemp(dir=self.tmp))
@@ -539,8 +542,7 @@ class TestThePatch(GitTestCase):
         return done, root, project, changed
 
     def test_the_patch_gives_back_the_changes(self):
-        if not self.bash():
-            return
+        self.assertIsNotNone(self.bash(), "git is there, so bash must be too")
         for autocrlf, attributes, between, below in (
                 ("false", False, False, False), ("true", False, False, False),
                 ("false", True, False, False), ("true", True, False, False),
@@ -561,8 +563,7 @@ class TestThePatch(GitTestCase):
                 self.assertFalse((project / "_context").exists())
 
     def test_without_the_first_commands_there_is_no_empty_patch(self):
-        if not self.bash():
-            return
+        self.assertIsNotNone(self.bash(), "git is there, so bash must be too")
         done, root, _, _ = self.change_and_patch("false", False, first=False)
         self.assertNotEqual(done.returncode, 0)
         patch_file = root / "changes.patch"
