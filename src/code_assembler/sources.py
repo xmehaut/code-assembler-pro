@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Set, Tuple
 
 from .config import AssemblerConfig
 from .file_io import SourceText, UnrestorableSourceError, decode_source
@@ -55,6 +55,7 @@ class Sources:
     root: str                                 # real path of the directory the names start from
     climb: int                                # how many `../` were taken off the keys
     unused_patterns: Dict[str, List[str]]     # {module: patterns that excluded nothing}
+    not_used: Dict[str, Set[str]]             # {module: paths given that are missing or excluded}
 
     def name_of(self, path: str) -> str:
         """The name of a path given by the user."""
@@ -102,6 +103,7 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
     files: Dict[str, Source] = {}
     left_out: Dict[str, str] = {}
     unused: Dict[str, List[str]] = {}
+    not_used: Dict[str, Set[str]] = {}
     for module, config in configs.items():
         walker = SourceWalker(config, outputs)
         found, dropped = _read(config, walker)
@@ -124,6 +126,7 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
             known.modules.append(module)
         left_out.update(dropped)
         unused[module] = walker.unused_patterns()
+        not_used[module] = set(walker.not_used)
 
     left_out = {key: reason for key, reason in left_out.items() if key not in files}
     names = without_common_climb(files, added=left_out)
@@ -150,7 +153,7 @@ def read_sources(configs: Dict[str, AssemblerConfig], outputs: Iterable[str] = (
     return Sources(
         files=sorted(files.values(), key=lambda source: source.name.encode("utf-8")),
         left_out={names[key]: reason for key, reason in sorted(left_out.items())},
-        root=root, climb=climb, unused_patterns=unused)
+        root=root, climb=climb, unused_patterns=unused, not_used=not_used)
 
 
 def _apart(name: str, why: str) -> str:

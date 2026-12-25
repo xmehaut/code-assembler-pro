@@ -679,6 +679,14 @@ if sys.platform == "win32":  # not a skip: exactly one is expected, see check_sk
             self.addCleanup(subprocess.run, ["subst", drive, "/D"], check=True)
             return Path(f"{drive}\\lib")
 
+        def test_an_archive_refuses_a_file_on_another_drive(self):
+            """NOM-2: there is no name it could have in the archive."""
+            from code_assembler import assemble_zip
+            os.chdir(self.w / "p")
+            with self.assertRaisesRegex(ValueError, "they are not on one drive"):
+                assemble_zip([".", str(self.lib)], [".py"], output="a.zip", show_progress=False)
+            self.assertFalse(Path("a.zip").exists())
+
         def test_a_file_on_another_drive_is_rebuilt(self):
             """It was in the document, but not in the metadata: `--rebuild`
             left it out without a word."""

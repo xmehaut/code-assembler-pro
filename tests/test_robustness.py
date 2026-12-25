@@ -1473,8 +1473,10 @@ class TestNoDeadMarkdownReference(unittest.TestCase):
         """
         cited = self._cited_documents()
         self.assertIn("docs/MODULES_SPEC.md", cited)  # the check does see the case
+        # Entries of the archive made by --zip, not documents of the repository
+        of_the_archive = {"_START_HERE.md", "_context/INDEX.md", "INDEX.md"}
         missing = {ref: sorted(set(where)) for ref, where in cited.items()
-                   if not (self.ROOT / ref).is_file()}
+                   if not (self.ROOT / ref).is_file() and ref not in of_the_archive}
         self.assertEqual(missing, {}, "cited but not in the repository")
 
     def test_the_links_of_the_readme_work_on_pypi(self):

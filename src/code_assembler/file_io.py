@@ -18,7 +18,7 @@ import stat
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from itertools import islice
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, IO, Iterator, List, Optional, Tuple, Union
 
 import chardet
 
@@ -292,7 +292,7 @@ def check_output(path: str) -> None:
         raise ValueError(f'the output must be a file, got: "{path}"')
 
 
-def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
+def write_whole(path: str, content: Union[str, bytes], encoding: str = "utf-8") -> None:
     """
     Write a file beside itself, then put it in place: an error leaves the
     previous one as it was. It keeps its permissions, and a link stays a link.
@@ -324,7 +324,7 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
 
     name, descriptor = temporary
     try:
-        with open(descriptor, "w", encoding=encoding) as f:
+        with _open_for(descriptor, content, encoding) as f:
             f.write(content)
         if mode is not None:
             shutil.copymode(target, name)
@@ -345,8 +345,15 @@ def write_whole(path: str, content: str, encoding: str = "utf-8") -> None:
         raise
 
 
-def _write_in_place(path: str, content: str, encoding: str) -> None:
-    with open(path, "w", encoding=encoding) as f:
+def _open_for(file: Union[str, int], content: Union[str, bytes], encoding: str) -> IO:
+    """`file` open to write `content`: text with `encoding`, bytes as they are."""
+    if isinstance(content, bytes):
+        return open(file, "wb")
+    return open(file, "w", encoding=encoding)
+
+
+def _write_in_place(path: str, content: Union[str, bytes], encoding: str) -> None:
+    with _open_for(path, content, encoding) as f:
         f.write(content)
 
 
