@@ -4,8 +4,12 @@ import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
+from code_assembler import cli
 from code_assembler.file_io import write_whole
 
 
@@ -74,6 +78,29 @@ class TestAnOutputThatCantBeAFile(ProjectTestCase):
                 write_whole(path, "new\n")
             self.assertNotIn(".tmp", str(raised.exception))
         self.assertEqual(self.everything(), before)
+
+
+class TestOptionsOfRebuild(unittest.TestCase):
+    def test_they_are_refused_without_rebuild(self):
+        """`--zip --dry-run` wrote the archive without a word (AUD-061)."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory.name)
+        Path("a.py").write_text("A = 1\n", encoding="utf-8")
+        Path("c.json").write_text('{"paths": ["a.py"], "extensions": ["py"]}', encoding="utf-8")
+        for option in (["--dry-run"], ["--output-dir", "out"], ["--output-dir", "./rebuilt_project"]):
+            for how in (["a.py", "--ext", "py"], ["a.py", "--ext", "py", "--zip"],
+                        ["--config", "c.json"], ["--config", "c.json", "--zip"],
+                        ["--config", "no such file"]):
+                screen = StringIO()
+                with self.subTest(option=option, how=how), redirect_stdout(screen), \
+                        patch("sys.argv", ["code-assembler", *how, *option]), \
+                        self.assertRaises(SystemExit) as stop:
+                    cli.main()
+                self.assertEqual(stop.exception.code, 1)
+                self.assertIn(f"{option[0]} goes with --rebuild", screen.getvalue())
+                self.assertEqual(sorted(os.listdir(".")), ["a.py", "c.json"])
 
 
 if __name__ == "__main__":

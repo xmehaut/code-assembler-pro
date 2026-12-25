@@ -58,6 +58,7 @@ class TestClipboard(unittest.TestCase):
                 input="test content", text=True, check=True, timeout=10
             )
 
+    @patch('sys.argv', ['code-assembler', 'src', '--ext', 'py', '--clip'])  # main() reads it too
     @patch('code_assembler.cli.parse_args')
     @patch('code_assembler.cli.assemble_codebase')
     @patch('code_assembler.utils.copy_to_clipboard')

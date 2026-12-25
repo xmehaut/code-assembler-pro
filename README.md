@@ -230,7 +230,7 @@ code-assembler --config my_project.json   # reruns with no prompts — see JSON 
 | `--rebuild` | Reconstruct project from a Markdown file (exit code 1 if a file is missing or was only found outside the snapshot, if a new file was not written, if a file that a README shows is in one block less, if a code block was not used, or if the metadata block was changed) |
 | `--output-dir` | Target directory for reconstruction |
 | `--clip` / `-k` | Copy result directly to clipboard |
-| `--dry-run` | Preview rebuild without writing files |
+| `--dry-run` | Preview rebuild without writing files (only with `--rebuild`, like `--output-dir`) |
 | `--compress` / `-z` | Leave the bodies of the functions out |
 | `--compress-level` | `signatures` (default), or `summaries`: only the first line of the docstrings (Python) |
 | `--interactive` / `-i` | Launch the interactive wizard |

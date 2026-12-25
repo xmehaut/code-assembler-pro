@@ -193,6 +193,12 @@ def main() -> None:
         if args.zip:
             _refuse_with_zip(args)
 
+        if not args.rebuild:  # before anything is read: it would be taken for a trial run
+            typed = typed_options()  # --output-dir has a default value
+            for name in ("dry_run", "output_dir"):
+                if name in typed:
+                    raise ValueError(f"--{name.replace('_', '-')} goes with --rebuild")
+
         if args.interactive:
             from .interactive import run_interactive_mode
             run_interactive_mode()
