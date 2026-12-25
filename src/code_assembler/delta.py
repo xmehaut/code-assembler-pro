@@ -14,7 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
-from .paths import path_on_drive, plain_path, without_common_climb
+from .paths import markdown_code, path_on_drive, plain_path, without_common_climb
 from .snapshot import find_metadata, has_metadata_marker
 from .utils import file_sha256, warn
 
@@ -386,17 +386,18 @@ def format_delta_summary(
         note: Optional[str] = None) -> str:
     lines = []
 
-    def _fmt(files: Set[str], label: str, icon: str) -> None:
-        if not files:
+    def _fmt(names: List[str], label: str, icon: str, most: int) -> None:
+        if not names:
             return
-        count = len(files)
-        names = sorted(Path(p).name for p in files)
-        disp = ', '.join(names[:5]) + (f", ... (+{count - 5})" if count > 5 else "")
+        count = len(names)
+        disp = ', '.join(names[:most]) + (f", ... (+{count - most})" if count > most else "")
         lines.append(f"> {icon} {label} ({count}): {disp}")
 
-    _fmt(modified, "Modified", "✏️ ")
-    _fmt(added, "Added", "➕")
-    _fmt(deleted, "Deleted", "❌")
+    # Modified and added files are in the document: their names are enough.
+    # The deleted ones are nowhere else in it: their whole paths.
+    _fmt(sorted(Path(p).name for p in modified), "Modified", "✏️ ", 5)
+    _fmt(sorted(Path(p).name for p in added), "Added", "➕", 5)
+    _fmt([markdown_code(key) for key in sorted(deleted)], "Deleted", "❌", 50)
 
     if note:
         # Never next to "No changes": the note says the lists are uncertain

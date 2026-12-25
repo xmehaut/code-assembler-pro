@@ -297,7 +297,7 @@ class TestNothingToAssemble(ProjectTestCase):
         self.assemble("src")
         self.assertEqual(self.delta("src"), ["✅ No changes detected since last snapshot"])
         (self.w / "p" / "src" / "a.py").unlink()
-        self.assertEqual(self.delta("src"), ["❌ Deleted (1): a.py"])
+        self.assertEqual(self.delta("src"), ["❌ Deleted (1): `src/a.py`"])
         # Nothing left to tell which directory the snapshot was made from
         (self.w / "p" / "src" / "d" / "b.py").unlink()
         self.assertIn("could not be located", self.delta("src")[0])

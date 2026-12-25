@@ -55,6 +55,7 @@ class CodebaseAssembler:
         self.since_filter: Optional[Set[str]] = None
         self.deleted_files: Set[str] = set()
         self.stats = CodebaseStats()
+        self._assembled: Set[str] = set()  # absolute paths, of the files of the document
         self.toc_entries: List[FileEntry] = []
         self.content_buffer: List[str] = []
         self.formatter = MarkdownFormatter()
@@ -151,6 +152,7 @@ class CodebaseAssembler:
         )
 
         self.content_buffer.append(md_block)
+        self._assembled.add(self.walker.absolute(file_path))
         self._contents[key] = hash(content) if is_whole else None
         self.stats.add_file(get_file_extension(file_path), line_count, size_bytes)
         self.stats.update_largest_file(file_path, size_bytes)
@@ -250,6 +252,7 @@ class CodebaseAssembler:
         is a result, as long as one of the paths exists.
         """
         delta_summary = ""
+        delta = None
         paths = self.walker.paths()
         self.stats.missing_paths = self.walker.missing
         if len(self.walker.missing) == len(self.config.paths):
@@ -263,20 +266,23 @@ class CodebaseAssembler:
             # One read of the snapshot: compute_delta may hash every file,
             # and warns on stderr when it has to guess.
             delta = compute_delta(self.since, all_files)
-            files_to_assemble = delta.modified | delta.added
             self.deleted_files = delta.deleted
-            self.since_filter = files_to_assemble
-            delta_summary = format_delta_summary(
-                delta.modified, delta.added, delta.deleted, delta.note)
-
-            if self.config.show_progress:
-                print(f"\n{EMOJI['mag']} Delta mode: {len(files_to_assemble)} file(s) changed")
+            self.since_filter = delta.modified | delta.added
 
         if self.config.show_progress:
             compress_info = f" (compress={self.config.compress_level})" if self.config.compress else ""
             print(f"\n{EMOJI['rocket']} Starting assembly{compress_info}...\n")
 
         self._process_all(paths)
+
+        if delta is not None:
+            # A file left out is not in the snapshot it is compared with either:
+            # it would be "added" every time
+            added = delta.added & self._assembled
+            delta_summary = format_delta_summary(
+                delta.modified, added, delta.deleted, delta.note)
+            if self.config.show_progress:
+                print(f"\n{EMOJI['mag']} Delta mode: {len(delta.modified | added)} file(s) changed")
 
         if self.since is None and self.stats.total_files == 0:
             raise ValueError(self.walker.why_nothing(self.stats.skipped_files))
@@ -315,7 +321,8 @@ class CodebaseAssembler:
             if content.text is None:  # one that was compressed or cut is not intact
                 warn(f"{_on_one_line(key)}: --rebuild can't read it back from this snapshot.")
         metadata_block = self.formatter.generate_metadata_block(
-            self.toc_entries, reader.quoted, reader.copies, reader.blocks)
+            self.toc_entries, reader.quoted, reader.copies, reader.blocks,
+            deleted=sorted(self.deleted_files))
 
         if self.config.show_progress:
             self._print_summary()
